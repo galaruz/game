@@ -16,7 +16,7 @@
 </script>
 </head>
 <body>
-<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · B/Y: çömel. Masaüstü: fare: nişan/ateş · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel.</div>
+<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · Sağ kol yukarı / Boşluk: zıpla · B/Y: çömel. Masaüstü: fare: nişan/ateş · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel.</div>
 <script type="module">
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -57,6 +57,25 @@ for(const [x,z] of [[3,-8],[-3,10],[22,4],[-22,-5],[3,26],[-3,-27]]){cars.push([
 instances(mat(0x263b4b),cars,true);instances(mat(0x152130),cabins,true);instances(mat(0x080b10),wheels);
 for(const [x,z] of [[-3,-5],[4,5],[-22,12],[22,-14],[0,-18]])barriers.push([x,0.6,z,2.5,1.2,0.65]);
 for(const [x,z] of [[-4,17],[4,-24],[-22,-16],[22,20]])crates.push([x,1.25,z,1.6,2.5,1.6]);instances(mat(0x656970),barriers,true);instances(mat(0x434643),crates,true);
+const scaffoldRows = [], warningRows = [];
+for (const [x, z] of [[0, 12], [22, -24], [-22, 25]]) {
+  const height = 2.8;
+  scaffoldRows.push([x, height / 2, z, 3, height, 3]);
+  for (let i = 1; i <= 6; i++) {
+    const stepHeight = i * 0.4;
+    const stepZ = z + 1.5 + (6.5 - i) * 0.7;
+    scaffoldRows.push([x, stepHeight / 2, stepZ, 1.4, stepHeight, 0.7]);
+    warningRows.push([x, stepHeight - 0.06, stepZ + 0.35, 1.4, 0.1, 0.02]);
+  }
+  scaffoldRows.push(
+    [x - 1.4, height + 0.5, z, 0.2, 1, 3],
+    [x + 1.4, height + 0.5, z, 0.2, 1, 3],
+    [x, height + 0.5, z - 1.4, 3, 1, 0.2]
+  );
+  warningRows.push([x, height + 0.85, z - 1.51, 3, 0.1, 0.02]);
+}
+instances(new THREE.MeshStandardMaterial({color: 0x35454a, metalness: 0.65, roughness: 0.8}), scaffoldRows, true);
+instances(new THREE.MeshStandardMaterial({color: 0xd79b28, emissive: 0xffa020, emissiveIntensity: 0.6}), warningRows, true);
 for(const [x,z,color] of [[-14,-9.45,0xff168d],[14,9.45,0x16caff],[-30,25.45,0x963cff]])instances(new THREE.MeshBasicMaterial({color}),[[x,5,z,4,0.6,0.08]]);
 const stars=new Float32Array(180*3);for(let i=0;i<180;i++){const a=Math.random()*Math.PI*2,y=25+Math.random()*55,r=Math.sqrt(85*85-y*y);stars.set([Math.cos(a)*r,y,Math.sin(a)*r],i*3);}
 const starGeo=new THREE.BufferGeometry();starGeo.setAttribute('position',new THREE.BufferAttribute(stars,3));scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0x8198bd,size:0.1,fog:false})));
@@ -67,21 +86,104 @@ function segmentBox(a,b,box,padding=0){let lo=0,hi=1;
 }
 function coverHit(a,b,padding=0){let t=Infinity;for(let i=0;i<covers.length;i++)t=Math.min(t,segmentBox(a,b,covers[i],padding));return t;}
 let crouched=false;
-function setCrouch(value){crouched=!!value;player.position.y=crouched?-0.6:0;return crouched;}
+const body = {feet: 0, vy: 0, onGround: true};
+let fallPeak = 0;
+function setCrouch(value) {
+  crouched = !!value;
+  player.position.y = body.feet + (crouched ? -0.6 : 0);
+  return crouched;
+}
+function jump() {
+  if (crouched) {
+    setCrouch(false);
+    return false;
+  }
+  if (!body.onGround) return false;
+  body.vy = 4.2;
+  body.onGround = false;
+  fallPeak = body.feet;
+  return true;
+}
+function groundHeight(x, z) {
+  let height = 0;
+  for (let i = 0; i < covers.length; i++) {
+    const box = covers[i];
+    if (box.max.y > body.feet + 0.45 + 1e-6) continue;
+    const dx = Math.max(box.min.x - x, 0, x - box.max.x);
+    const dz = Math.max(box.min.z - z, 0, z - box.max.z);
+    if (dx * dx + dz * dz < 0.09) height = Math.max(height, box.max.y);
+  }
+  return height;
+}
+function updateVertical(dt) {
+  readHead();
+  const ground = groundHeight(head.x, head.z);
+  fallPeak = Math.max(fallPeak, body.feet);
+  const nextFeet = body.feet + body.vy * dt - 4.9 * dt * dt;
+  body.vy -= 9.8 * dt;
+  if (ground > body.feet || (body.vy <= 0 && nextFeet <= ground)) {
+    if (!body.onGround && fallPeak - ground > 0.5) {
+      for (let i = 0; i < weapons.length; i++) {
+        weapons[i].gamepad?.hapticActuators?.[0]?.pulse?.(0.3, 45);
+      }
+    }
+    body.feet = ground;
+    body.vy = 0;
+    body.onGround = true;
+    fallPeak = ground;
+  } else {
+    body.feet = nextFeet;
+    body.onGround = false;
+  }
+  player.position.y = body.feet + (crouched ? -0.6 : 0);
+}
 function readHead(){player.updateWorldMatrix(true,false);camera.updateWorldMatrix(true,false);if(renderer.xr.isPresenting)renderer.xr.updateCamera(camera);const view=renderer.xr.isPresenting?renderer.xr.getCamera():camera;view.getWorldPosition(head);view.getWorldQuaternion(headQ);}
 const moveA=new THREE.Vector3(),moveB=new THREE.Vector3(),headOffset=new THREE.Vector3();
 function move(x,z){if(!Number.isFinite(x)||!Number.isFinite(z))return false;readHead();headOffset.subVectors(head,player.position);moveA.set(head.x,0,head.z);moveB.copy(moveA);
   moveB.x=Math.max(-39.7,Math.min(39.7,moveA.x+x));let blocked=false;
-  for(let i=0;i<covers.length;i++){const b=covers[i];if(moveA.z>b.min.z-0.3&&moveA.z<b.max.z+0.3&&Math.max(moveA.x,moveB.x)>b.min.x-0.3&&Math.min(moveA.x,moveB.x)<b.max.x+0.3){blocked=true;break;}}
+  for (let i = 0; i < covers.length; i++) {
+    const b = covers[i];
+    if (b.max.y <= body.feet + 0.45 + 1e-6) continue;
+    if (moveA.z > b.min.z - 0.3 && moveA.z < b.max.z + 0.3 &&
+        Math.max(moveA.x, moveB.x) > b.min.x - 0.3 && Math.min(moveA.x, moveB.x) < b.max.x + 0.3) {
+      blocked = true;
+      break;
+    }
+  }
   if(blocked)moveB.x=moveA.x;const nextZ=Math.max(-39.7,Math.min(39.7,moveA.z+z));blocked=false;
-  for(let i=0;i<covers.length;i++){const b=covers[i];if(moveB.x>b.min.x-0.3&&moveB.x<b.max.x+0.3&&Math.max(moveA.z,nextZ)>b.min.z-0.3&&Math.min(moveA.z,nextZ)<b.max.z+0.3){blocked=true;break;}}
+  for (let i = 0; i < covers.length; i++) {
+    const b = covers[i];
+    if (b.max.y <= body.feet + 0.45 + 1e-6) continue;
+    if (moveB.x > b.min.x - 0.3 && moveB.x < b.max.x + 0.3 &&
+        Math.max(moveA.z, nextZ) > b.min.z - 0.3 && Math.min(moveA.z, nextZ) < b.max.z + 0.3) {
+      blocked = true;
+      break;
+    }
+  }
   if(!blocked)moveB.z=nextZ;player.position.x=moveB.x-headOffset.x;player.position.z=moveB.z-headOffset.z;return true;
 }
 const turnOffset=new THREE.Vector3();
 function snapTurn(angle){readHead();turnOffset.subVectors(head,player.position);player.rotation.y+=angle;turnOffset.applyAxisAngle(worldUp,angle);player.position.x=head.x-turnOffset.x;player.position.z=head.z-turnOffset.z;}
-const keys=new Set();let snapReady=true,crouchReady=true;
-function updateMovement(dt){let x=0,z=0,rightX=0,down=false;
-  if(renderer.xr.isPresenting){for(let i=0;i<2;i++){const w=weapons[i],g=w.gamepad;if(!g)continue;if(w.handedness==='left'){x=g.axes[2]||0;z=g.axes[3]||0;}if(w.handedness==='right'){rightX=g.axes[2]||0;down=down||(g.axes[3]||0)>0.7;}down=down||!!g.buttons[5]?.pressed;}
+const keys=new Set();let snapReady=true,crouchReady=true,jumpReady=true;
+function updateMovement(dt) {
+  let x = 0, z = 0, rightX = 0, down = false, up = false;
+  if (renderer.xr.isPresenting) {
+    for (let i = 0; i < 2; i++) {
+      const w = weapons[i], g = w.gamepad;
+      if (!g) continue;
+      if (w.handedness === 'left') {
+        x = g.axes[2] || 0;
+        z = g.axes[3] || 0;
+      }
+      if (w.handedness === 'right') {
+        rightX = g.axes[2] || 0;
+        down = down || (g.axes[3] || 0) > 0.7;
+        up = up || (g.axes[3] || 0) < -0.7;
+      }
+      down = down || !!g.buttons[5]?.pressed;
+    }
+    if (up && jumpReady) jump();
+    jumpReady = !up;
     if(Math.abs(rightX)<0.25)snapReady=true;if(snapReady&&Math.abs(rightX)>0.7){snapTurn(-Math.sign(rightX)*Math.PI/6);snapReady=false;}if(down&&crouchReady)setCrouch(!crouched);crouchReady=!down;
   }else{x=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));z=Number(keys.has('KeyS'))-Number(keys.has('KeyW'));}
   const length=Math.hypot(x,z);if(length<0.18)return;const speed=Math.min(1,(length-0.18)/0.82)*2.5*dt/length;readHead();v.set(0,0,-1).applyQuaternion(headQ);const yaw=Math.atan2(-v.x,-v.z);move((x*Math.cos(yaw)+z*Math.sin(yaw))*speed,(-x*Math.sin(yaw)+z*Math.cos(yaw))*speed);
@@ -89,7 +191,9 @@ function updateMovement(dt){let x=0,z=0,rightX=0,down=false;
 
 // ---------- ses (dosyasız, WebAudio) ----------
 let audio;
+const silent = new URLSearchParams(location.search).has('sessiz');
 function beep(freq, dur, type = 'square', vol = 0.15, slide = 0.3) {
+  if (silent) return;
   audio ??= new AudioContext();
   if (audio.state === 'suspended') audio.resume();
   const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
@@ -197,7 +301,7 @@ for (let i = 0; i < 2; i++) {
 }
 const desktopMount = new THREE.Group(); desktopMount.position.set(0.22, -0.22, -0.4); camera.add(desktopMount); desktopMount.add(weapons[0].gun);
 renderer.xr.addEventListener('sessionstart', () => {
-  renderer.xr.setFoveation(1);keys.clear();snapReady=crouchReady=true;
+  renderer.xr.setFoveation(1);keys.clear();snapReady=crouchReady=jumpReady=true;
   for (let i = 0; i < 2; i++) { weapons[i].held = false; controllers[i].add(weapons[i].gun); }
 });
 renderer.xr.addEventListener('sessionend', () => {
@@ -392,6 +496,9 @@ function restart() {
   while (drones.length) remove(drones, drones[drones.length - 1]);
   while (orbs.length) remove(orbs, orbs[orbs.length - 1]);
   while(grenades.length)remove(grenades,grenades[grenades.length-1]);
+  body.feet = body.vy = fallPeak = 0;
+  body.onGround = true;
+  jumpReady = true;
   blastTime=0;blastLight.intensity=0;player.position.set(0,0,0);player.rotation.set(0,0,0);setCrouch(false);
   for (const pool of [shells, particles]) {
     for (const s of pool.slots) if (s.life > 0) s.life = 0.00001;
@@ -449,7 +556,9 @@ function updateWeapons(dt) {
   }
 }
 function update(dt) {
-  updateMovement(dt);readHead();updateGrenades(dt);rotorTime.value=state.t;
+  updateMovement(dt);
+  updateVertical(dt);
+  readHead();updateGrenades(dt);rotorTime.value=state.t;
   updatePool(shells, dt); updatePool(particles, dt); updateTracers(dt);
   hurtFlash.material.opacity = Math.max(hurtFlash.material.opacity - dt, 0); updateWeapons(dt);
   if (state.over) return;
@@ -525,12 +634,16 @@ addEventListener('blur', () => { keys.clear(); for (const w of weapons) w.held =
 addEventListener('keydown', e => {
   if (renderer.xr.isPresenting || e.repeat) return;
   keys.add(e.code);if(e.code==='KeyQ')snapTurn(Math.PI/6);if(e.code==='KeyE')snapTurn(-Math.PI/6);if(e.code==='KeyC')setCrouch(!crouched);
+  if (e.code === 'Space') {
+    e.preventDefault();
+    jump();
+  }
   if (/^Digit[1-6]$/.test(e.code)) setWeapon(0, Number(e.code.slice(-1)) - 1);
   if (e.code === 'KeyR') reload(0);
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.game = { player, covers, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, spawnDrone }; // test/hata ayıklama için
+window.game = { player, covers, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, spawnDrone, jump, body }; // test/hata ayıklama için
 </script>
 </body>
 </html>
