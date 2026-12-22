@@ -16,7 +16,8 @@
 </script>
 </head>
 <body>
-<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · Sağ kol yukarı / Boşluk: zıpla · B/Y: çömel. Masaüstü: fare: nişan/ateş · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel.</div>
+<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · Sağ kol yukarı / Boşluk: zıpla · B/Y: çömel. Masaüstü: tıkla = fareyi kilitle (360° bakış), tıkla = ateş, Esc = bırak · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel.</div>
+<div id="crosshair" style="display:none;position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #000a;pointer-events:none"></div>
 <script type="module">
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -1078,14 +1079,24 @@ renderer.setAnimationLoop(() => {
 
 // ---------- masaüstü testi (VR dışı) ----------
 const mouse = new THREE.Vector2();
+// Masaüstü: tıklayınca imleç kilitlenir, fare sınırsız 360° döndürür; nişan ekranın ortası.
+let lookYaw = 0, lookPitch = 0;
+const crosshair = document.getElementById('crosshair');
+document.addEventListener('pointerlockchange', () => {
+  crosshair.style.display = document.pointerLockElement === renderer.domElement ? 'block' : 'none';
+});
 addEventListener('mousemove', e => {
-  if (renderer.xr.isPresenting) return;
-  mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); camera.rotation.y = -mouse.x * 1.2;
+  if (renderer.xr.isPresenting || document.pointerLockElement !== renderer.domElement) return;
+  lookYaw -= e.movementX * 0.0025;
+  lookPitch = Math.max(-1.4, Math.min(1.4, lookPitch - e.movementY * 0.0025));
+  camera.rotation.set(lookPitch, lookYaw, 0, 'YXZ');
 });
 renderer.domElement.addEventListener('mousedown', e => {
   if (renderer.xr.isPresenting || e.button !== 0) return;
+  if (document.pointerLockElement !== renderer.domElement) { renderer.domElement.requestPointerLock(); return; }
   weapons[0].held = true; shootHand(0);
 });
+renderer.xr.addEventListener('sessionstart', () => document.exitPointerLock?.());
 addEventListener('mouseup', e => { if (e.button === 0 && !renderer.xr.isPresenting) weapons[0].held = false; });
 addEventListener('blur', () => { keys.clear(); for (const w of weapons) w.held = false; });
 addEventListener('keydown', e => {
