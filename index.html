@@ -661,8 +661,8 @@ function buildGunModel(index) {
   return {geometry, lens};
 }
 const gunModels = weaponTypes.map((_, i) => buildGunModel(i));
-const gloveMaterial = new THREE.MeshStandardMaterial({color:0x263039, roughness:0.95,
-  emissive:0x263039, emissiveIntensity:0.55});
+const gloveMaterial = new THREE.MeshStandardMaterial({color:0x8a7354, roughness:0.9,
+  emissive:0x8a7354, emissiveIntensity:0.6});
 function buildGlove() {
   const pieces = [];
   function block(x, y, z, w, h, d, bone = 0, rotation = 0) {
