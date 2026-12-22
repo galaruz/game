@@ -16,7 +16,7 @@
 </script>
 </head>
 <body>
-<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · Sağ kol yukarı / Boşluk: zıpla · B/Y: çömel. Masaüstü: tıkla = fareyi kilitle (360° bakış), tıkla = ateş, Esc = bırak · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel.</div>
+<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · B: silah menüsü · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · Sağ kol yukarı / Boşluk: zıpla · Y: çömel. Masaüstü: tıkla = fareyi kilitle (360° bakış), tıkla = ateş, Esc = bırak · B: silah menüsü · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel.</div>
 <div id="crosshair" style="display:none;position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #000a;pointer-events:none"></div>
 <script type="module">
 import * as THREE from 'three';
@@ -444,7 +444,7 @@ function updateMovement(dt) {
         down = down || (g.axes[3] || 0) > 0.7;
         up = up || (g.axes[3] || 0) < -0.7;
       }
-      down = down || !!g.buttons[5]?.pressed;
+      if (w.handedness !== 'right') down = down || !!g.buttons[5]?.pressed;
     }
     if (up && jumpReady) jump();
     jumpReady = !up;
@@ -721,7 +721,7 @@ for (let i = 0; i < 2; i++) {
   const c = renderer.xr.getController(i), w = weapons[i]; controllers.push(c); c.add(w.gun);
   c.addEventListener('connected', e => { w.gamepad = e.data.gamepad;w.handedness=e.data.handedness; });
   c.addEventListener('disconnected', () => { w.gamepad = null;w.handedness=null; w.held = false; w.reloadPressed = false; });
-  c.addEventListener('selectstart', () => { w.held = true; shootHand(i); });
+  c.addEventListener('selectstart', () => { if (menuOpen) { menuPick(menuCell(controllerRay(i)), i); return; } w.held = true; shootHand(i); });
   c.addEventListener('selectend', () => { w.held = false; });
   c.addEventListener('squeezestart', () => { setWeapon(i, (w.index + 1) % weaponTypes.length); });
   player.add(c); drawAmmo(w);
@@ -1277,15 +1277,74 @@ function adaptQuality(rawDt) {
   if (!renderer.xr.isPresenting) renderer.setPixelRatio(0.75);
   console.info('Düşük kalite moduna geçildi (yavaş kare süresi).');
 }
+// ---------- silah menüsü (Valorant tarzı): masaüstü B, Quest sağ kumanda B ----------
+const menuCanvas = document.createElement('canvas'); menuCanvas.width = 1024; menuCanvas.height = 640;
+const menuCtx = menuCanvas.getContext('2d'), menuTex = new THREE.CanvasTexture(menuCanvas); menuTex.colorSpace = THREE.SRGBColorSpace;
+const menuPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.75), new THREE.MeshBasicMaterial({ map: menuTex, transparent: true, depthTest: false, toneMapped: false }));
+menuPanel.renderOrder = 999; menuPanel.visible = false; scene.add(menuPanel);
+const menuRay = new THREE.Raycaster(), menuHits = [], menuNdc = new THREE.Vector2(), menuQ = new THREE.Quaternion();
+let menuOpen = false, menuHover = -1, menuHand = 0, menuBtnPrev = false;
+function drawMenu() {
+  const c = menuCtx, eq = weapons[menuHand].index;
+  c.clearRect(0, 0, 1024, 640); c.fillStyle = 'rgba(10,14,20,0.88)'; c.fillRect(0, 0, 1024, 640);
+  c.fillStyle = '#ff4655'; c.fillRect(0, 0, 1024, 6);
+  c.font = 'bold 40px sans-serif'; c.fillStyle = '#ece8e1'; c.textAlign = 'left'; c.fillText('SİLAH SEÇ', 40, 62);
+  c.font = '22px sans-serif'; c.fillStyle = '#8b97a3'; c.textAlign = 'right'; c.fillText('B: kapat', 984, 60);
+  weaponTypes.forEach((t, i) => {
+    const x = 40 + (i % 3) * 318, y = 100 + Math.floor(i / 3) * 260, hov = i === menuHover, on = i === eq;
+    c.fillStyle = hov ? 'rgba(236,232,225,0.16)' : 'rgba(255,255,255,0.05)'; c.fillRect(x, y, 300, 240);
+    c.strokeStyle = on ? '#ff4655' : hov ? '#ece8e1' : 'rgba(255,255,255,0.12)'; c.lineWidth = on || hov ? 4 : 2; c.strokeRect(x, y, 300, 240);
+    c.fillStyle = '#' + t.color.toString(16).padStart(6, '0'); c.fillRect(x, y, 8, 240);
+    c.textAlign = 'left'; c.fillStyle = '#5c6670'; c.font = 'bold 22px sans-serif'; c.fillText(String(i + 1), x + 24, y + 38);
+    c.fillStyle = '#ece8e1'; c.font = 'bold 32px sans-serif'; c.fillText(t.name.toLocaleUpperCase('tr'), x + 24, y + 86, 260);
+    c.font = '22px sans-serif'; c.fillStyle = '#b8c0c8';
+    c.fillText(`Hasar: ${t.damage}${t.pellets > 1 ? ' × ' + t.pellets : ''}`, x + 24, y + 134);
+    c.fillText(`Şarjör: ${t.mag}`, x + 24, y + 166);
+    c.fillText(i === 5 ? 'Alan hasarı' : t.auto ? 'Otomatik' : 'Tekli atış', x + 24, y + 198);
+    if (on) { c.fillStyle = '#ff4655'; c.font = 'bold 18px sans-serif'; c.textAlign = 'right'; c.fillText('KUŞANILDI', x + 284, y + 38); }
+  });
+  menuTex.needsUpdate = true;
+}
+function setMenu(open, hand = 0) {
+  if (open === menuOpen || state.over && open) return;
+  menuOpen = open; menuHover = -1; menuHand = hand; menuPanel.visible = open;
+  for (const w of weapons) w.held = false;
+  if (!open) return;
+  readHead(); v.set(0, 0, -1).applyQuaternion(headQ); v.y = 0; v.normalize();
+  menuPanel.position.copy(head).addScaledVector(v, 1.1); menuPanel.position.y -= 0.08; menuPanel.lookAt(head);
+  menuPanel.updateMatrixWorld(); drawMenu();
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+function menuCell(raycaster) {
+  menuHits.length = 0; raycaster.intersectObject(menuPanel, false, menuHits);
+  const uv = menuHits[0]?.uv; if (!uv) return -1;
+  const px = uv.x * 1024, py = (1 - uv.y) * 640, col = Math.floor((px - 40) / 318), row = Math.floor((py - 100) / 260);
+  return col >= 0 && col < 3 && row >= 0 && row < 2 && (px - 40) % 318 <= 300 && (py - 100) % 260 <= 240 ? row * 3 + col : -1;
+}
+function controllerRay(i) { const c = controllers[i]; c.updateWorldMatrix(true, false); c.getWorldPosition(menuRay.ray.origin); c.getWorldQuaternion(menuQ); menuRay.ray.direction.set(0, 0, -1).applyQuaternion(menuQ); return menuRay; }
+function menuPick(index, hand) { if (index < 0) return false; setWeapon(hand, index); setMenu(false); return true; }
+function pollMenuButton() { // sağ kumandada B = buttons[5]; soldaki Y çömelme olarak kalır
+  let p = false; for (const w of weapons) if (w.handedness === 'right' && w.gamepad?.buttons[5]?.pressed) p = true;
+  if (p && !menuBtnPrev) setMenu(!menuOpen, weapons.findIndex(w => w.handedness === 'right') | 0);
+  menuBtnPrev = p;
+}
+function updateMenu() {
+  if (!renderer.xr.isPresenting) return;
+  let h = -1; for (let i = 0; i < 2; i++) if (weapons[i].gamepad && h < 0) { h = menuCell(controllerRay(i)); if (h >= 0) menuHand = i; }
+  if (h !== menuHover) { menuHover = h; drawMenu(); }
+}
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const rawDt = clock.getDelta(), dt = Math.min(rawDt, 0.05);
   adaptQuality(rawDt);
-  update(dt); updateAtmosphere(dt); renderer.render(scene, camera);
+  if (renderer.xr.isPresenting) pollMenuButton();
+  if (menuOpen) updateMenu(); else update(dt);
+  updateAtmosphere(dt); renderer.render(scene, camera);
 });
 
 // ---------- masaüstü testi (VR dışı) ----------
 const mouse = new THREE.Vector2();
+function menuMouseRay(e) { menuNdc.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1); camera.updateMatrixWorld(); menuRay.setFromCamera(menuNdc, camera); return menuRay; }
 // Masaüstü: tıklayınca imleç kilitlenir, fare sınırsız 360° döndürür; nişan ekranın ortası.
 let lookYaw = 0, lookPitch = 0;
 const crosshair = document.getElementById('crosshair');
@@ -1293,6 +1352,7 @@ document.addEventListener('pointerlockchange', () => {
   crosshair.style.display = document.pointerLockElement === renderer.domElement ? 'block' : 'none';
 });
 addEventListener('mousemove', e => {
+  if (menuOpen && !renderer.xr.isPresenting) { const h = menuCell(menuMouseRay(e)); if (h !== menuHover) { menuHover = h; drawMenu(); } return; }
   if (renderer.xr.isPresenting || document.pointerLockElement !== renderer.domElement) return;
   lookYaw -= e.movementX * 0.0025;
   lookPitch = Math.max(-1.4, Math.min(1.4, lookPitch - e.movementY * 0.0025));
@@ -1300,6 +1360,7 @@ addEventListener('mousemove', e => {
 });
 renderer.domElement.addEventListener('mousedown', e => {
   if (renderer.xr.isPresenting || e.button !== 0) return;
+  if (menuOpen) { if (menuPick(menuCell(menuMouseRay(e)), 0)) renderer.domElement.requestPointerLock(); return; }
   if (document.pointerLockElement !== renderer.domElement) { renderer.domElement.requestPointerLock(); return; }
   weapons[0].held = true; shootHand(0);
 });
@@ -1308,6 +1369,8 @@ addEventListener('mouseup', e => { if (e.button === 0 && !renderer.xr.isPresenti
 addEventListener('blur', () => { keys.clear(); for (const w of weapons) w.held = false; });
 addEventListener('keydown', e => {
   if (renderer.xr.isPresenting || e.repeat) return;
+  if (e.code === 'KeyB') { setMenu(!menuOpen); return; }
+  if (menuOpen) { if (e.code === 'Escape') setMenu(false); else if (/^Digit[1-6]$/.test(e.code)) menuPick(Number(e.code.slice(-1)) - 1, 0); return; }
   keys.add(e.code);if(e.code==='KeyQ')snapTurn(Math.PI/6);if(e.code==='KeyE')snapTurn(-Math.PI/6);if(e.code==='KeyC')setCrouch(!crouched);
   if (e.code === 'Space') {
     e.preventDefault();
@@ -1318,7 +1381,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.game = { renderer, scene, player, quality: () => quality, adaptQuality, covers, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, spawnDrone, jump, body, wrecks, pickups }; // test/hata ayıklama için
+window.game = { renderer, scene, player, quality: () => quality, adaptQuality, covers, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, jump, body, wrecks, pickups }; // test/hata ayıklama için
 </script>
 </body>
 </html>
