@@ -25,7 +25,7 @@ import { VRButton } from 'three/addons/webxr/VRButton.js';
 
 // ---------- sahne ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1)); // yüksek DPI ekranlarda piksel sayısını 4 katına çıkarmasın
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setFoveation(1);
@@ -1071,9 +1071,21 @@ function update(dt) {
     else if((o.userData.life-=dt)<=0)remove(orbs,o);
   }
 }
+// Otomatik kalite: 2 sn boyunca 50 fps altında kalırsa pahalı şeffaf efektleri kapat, masaüstünde çözünürlüğü düşür.
+let quality = 1, slowTime = 0;
+function adaptQuality(rawDt) {
+  if (quality === 0 || rawDt > 0.25) return; // sekme arka plandaysa gelen dev dt'yi sayma
+  slowTime = rawDt > 1 / 50 ? slowTime + rawDt : Math.max(0, slowTime - rawDt * 0.5);
+  if (slowTime < 2) return;
+  quality = 0;
+  rain.visible = cones.visible = false;
+  if (!renderer.xr.isPresenting) renderer.setPixelRatio(0.75);
+  console.info('Düşük kalite moduna geçildi (yavaş kare süresi).');
+}
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta(), dt = Math.min(rawDt, 0.05);
+  adaptQuality(rawDt);
   update(dt); updateAtmosphere(dt); renderer.render(scene, camera);
 });
 
@@ -1111,7 +1123,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.game = { player, covers, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, spawnDrone, jump, body, wrecks, pickups }; // test/hata ayıklama için
+window.game = { renderer, scene, player, quality: () => quality, adaptQuality, covers, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, spawnDrone, jump, body, wrecks, pickups }; // test/hata ayıklama için
 </script>
 </body>
 </html>
