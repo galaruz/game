@@ -510,7 +510,9 @@ for (let tile = 0; tile < 4; tile++) {
 const gunTexture = new THREE.CanvasTexture(gunCanvas), surfaceTexture = new THREE.CanvasTexture(surfaceCanvas);
 gunTexture.colorSpace = THREE.SRGBColorSpace;
 const gunMaterial = new THREE.MeshStandardMaterial({map: gunTexture, metalnessMap: surfaceTexture,
-  roughnessMap: surfaceTexture, metalness: 1, roughness: 1, bumpMap: gunTexture, bumpScale: 0.00015, envMapIntensity: 1.8});
+  roughnessMap: surfaceTexture, metalness: 1, roughness: 1, bumpMap: gunTexture, bumpScale: 0.00015, envMapIntensity: 3.5,
+  // Gece sahnesinde siyah metal kayboluyor: dokudan hafif öz-aydınlatma, ek ışık maliyeti yok.
+  emissive: 0x8090a0, emissiveMap: gunTexture, emissiveIntensity: 0.9});
 const lensCanvas = Object.assign(document.createElement('canvas'), {width: 128, height: 128}), lensCtx = lensCanvas.getContext('2d');
 lensCtx.fillStyle = '#709caa66'; lensCtx.fillRect(0, 0, 128, 128);
 lensCtx.strokeStyle = '#281d18'; lensCtx.lineWidth = 1;
