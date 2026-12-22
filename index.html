@@ -32,6 +32,15 @@ renderer.xr.setFoveation(1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15;
 document.body.append(renderer.domElement, VRButton.createButton(renderer));
+// Bilgisayar tarayıcısında VR olmaz: ne yapılacağını Türkçe söyle.
+function showVrHint() {
+  const hint = document.createElement('div');
+  hint.style.cssText = 'position:absolute;bottom:70px;left:50%;transform:translateX(-50%);max-width:90%;color:#fff;background:#000c;padding:10px 14px;border-radius:8px;font-size:14px;text-align:center';
+  hint.textContent = 'Bu tarayıcıda VR yok (masaüstü modunda oynuyorsun). VR için: Quest 3\'te Tarayıcı uygulamasını aç, bu adrese git ve "ENTER VR"a bas. Bilgisayardan VR için Quest Link açık olmalı ve Chrome/Edge kullanılmalı.';
+  document.body.append(hint);
+}
+if (!navigator.xr) showVrHint();
+else navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (!ok) showVrHint(); }).catch(showVrHint);
 
 const scene = new THREE.Scene();
 scene.background=new THREE.Color(0x231c24);scene.fog=new THREE.Fog(0x231c24,15,65);
