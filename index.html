@@ -162,6 +162,9 @@ for (let variant = 0; variant < 4; variant++) {
 const winTex=new THREE.CanvasTexture(winCanvas);winTex.colorSpace=THREE.SRGBColorSpace;
 const buildings=[],sidewalks=[],marks=[],poles=[],lamps=[],cars=[],cabins=[],wheels=[],barriers=[],crates=[];
 for(const x of [-30,-14,14,30])for(const z of [-30,-14,14,30]){const h=10+Math.random()*22;buildings.push([x,h/2,z,9,h,9]);sidewalks.push([x,0.12,z,11.5,0.25,11.5]);}
+const shopDoors = [];
+const shopBuildings = buildings.filter(b => Math.abs(b[0]) === 14 && Math.abs(b[2]) === 14);
+const towerRows = buildings.map(b => shopBuildings.includes(b) ? [b[0], (b[4] + 3.5) / 2, b[2], 9, b[4] - 3.5, 9] : b);
 const facadeMaterial = new THREE.MeshStandardMaterial({map:winTex,emissiveMap:winTex,emissive:0xffffff,emissiveIntensity:0.55,roughness:0.72});
 facadeMaterial.onBeforeCompile = shader => {
   shader.vertexShader = 'attribute vec3 facadeOffset; varying float facadeWall;\n' + shader.vertexShader;
@@ -174,7 +177,7 @@ facadeMaterial.onBeforeCompile = shader => {
   shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
     totalEmissiveRadiance *= smoothstep(0.12, 0.4, max(emissiveColor.r, emissiveColor.b)) * facadeWall;`);
 };
-const towers = instances(facadeMaterial,buildings,true);
+const towers = instances(facadeMaterial,towerRows,true);
 towers.geometry = cityGeo.clone();
 const facadeOffsets = new Float32Array(buildings.length * 3), facadeTint = new THREE.Color();
 for (let i = 0; i < buildings.length; i++) {
@@ -183,7 +186,7 @@ for (let i = 0; i < buildings.length; i++) {
 }
 towers.geometry.setAttribute('facadeOffset', new THREE.InstancedBufferAttribute(facadeOffsets, 3));
 winTex.wrapT = THREE.RepeatWrapping; winTex.anisotropy = 4;
-instances(wetMaterial(0x858a90, 1),sidewalks);
+instances(wetMaterial(0x858a90, 1),sidewalks,true);
 const paintCanvas = Object.assign(document.createElement('canvas'), {width: 128, height: 128}), pc = paintCanvas.getContext('2d');
 pc.fillStyle = '#b9b998'; pc.fillRect(0, 0, 128, 128);
 for (let i = 0; i < 1100; i++) { pc.fillStyle = '#363e4a'; pc.fillRect(Math.random() * 128, Math.random() * 128, 1 + Math.random() * 3, 1); }
@@ -216,6 +219,87 @@ for (const [x, z] of [[0, 12], [22, -24], [-22, 25]]) {
 instances(new THREE.MeshStandardMaterial({color: 0x35454a, metalness: 0.65, roughness: 0.8}), scaffoldRows, true);
 instances(new THREE.MeshStandardMaterial({color: 0xd79b28, emissive: 0xffa020, emissiveIntensity: 0.6}), warningRows, true);
 for(const [x,z,color] of [[-14,-9.45,0xff168d],[14,9.45,0x16caff],[-30,25.45,0x963cff]])instances(new THREE.MeshBasicMaterial({color}),[[x,5,z,4,0.6,0.08]]);
+// Mağazalar ve sokak eşyaları: dört ek çizim, gerçek ışık yok.
+const shopRows = [], detailRows = [], lightRows = [], signParts = [];
+const shopAtlas = Object.assign(document.createElement('canvas'), {width: 1024, height: 512});
+const shopCtx = shopAtlas.getContext('2d');
+const shopNames = ['MARKET', 'KAFE', 'ECZANE', 'BERBER'];
+const shopColors = [0xffc879, 0xff85bc, 0x73ffd0, 0x84cfff];
+for (let i = 0; i < shopBuildings.length; i++) {
+  const [x, , z] = shopBuildings[i], facing = -Math.sign(z), front = z + facing * 4.5;
+  const row = (rows, u, y, depth, sx, sy, sz, color) => rows.push([x + u, y, front - facing * depth, sx, sy, sz, color]);
+  const wall = 0x65716c, wood = 0x674e3d, metal = 0x334b50, tint = shopColors[i];
+  // Yan kanatlar ve arka hacim, üst katın altında yaklaşık 6 × 5 m boş oda bırakır.
+  row(shopRows, -3.75, 1.9, 4.5, 1.5, 3.2, 9, wall);
+  row(shopRows, 3.75, 1.9, 4.5, 1.5, 3.2, 9, wall);
+  row(shopRows, 0, 1.9, 7, 6, 3.2, 4, wall);
+  row(shopRows, 0, 0.24, 2.5, 6, 0.12, 5, 0x837768);
+  row(shopRows, 0, 3.4, 2.5, 6, 0.2, 5, wall);
+  for (const side of [-1, 1]) {
+    row(shopRows, side * 2.9, 1.8, 2.5, 0.2, 3, 5, wall);
+    row(shopRows, side * 1.15, 1.625, 0, 0.3, 2.65, 0.24, metal);
+    row(shopRows, side * 2.05, 0.75, 0, 1.5, 0.9, 0.24, wall);
+    row(shopRows, side * 2.05, 2.8, 0, 1.5, 0.3, 0.24, wall);
+    // Cam yerine açık pencere: mermiler ve görüş aynı boşluktan geçer.
+    row(detailRows, side * 2.05, 1.22, -0.06, 1.65, 0.08, 0.4, metal);
+    row(lightRows, side * 2.05, 2.61, 0.02, 1.45, 0.05, 0.12, tint);
+    row(shopRows, side * 2.4, 0.85, 4.2, 0.65, 1.1, 0.9, wood);
+    for (let level = 0; level < 3; level++) {
+      row(detailRows, side * 2.4, 0.55 + level * 0.38, 4.2, 0.7, 0.06, 1, metal);
+      for (let item = 0; item < 3; item++) row(detailRows, side * 2.4, 0.7 + level * 0.38, 3.9 + item * 0.28, 0.32, 0.23, 0.18, tint);
+    }
+  }
+  row(shopRows, 0, 3.125, 0, 6, 0.35, 0.24, metal);
+  row(shopRows, -1.35, 0.85, 2.9, 2.1, 1.1, 0.7, wood);
+  row(detailRows, -1.35, 1.44, 2.9, 2.2, 0.08, 0.8, 0xa78f73);
+  row(detailRows, -1.65, 1.61, 2.9, 0.32, 0.26, 0.28, metal);
+  row(shopRows, 0, 3.12, -0.65, 2.7, 0.12, 1.4, metal);
+  for (let stripe = 0; stripe < 7; stripe++) row(detailRows, -1.2 + stripe * 0.4, 3.19, -0.65, 0.2, 0.025, 1.4, tint);
+  row(lightRows, 0, 3.27, 2.5, 3, 0.03, 0.24, 0xffddaa);
+  row(lightRows, 0, 0.312, 2.5, 4.8, 0.015, 3.9, 0x38352c);
+  row(lightRows, 0, 1.85, 4.98, 3.8, 1.9, 0.015, 0x303d3a);
+  shopDoors.push(new THREE.Vector3(x, 0.3, front + facing * 0.8));
+  const top = i * 128;
+  shopCtx.fillStyle = '#101c26'; shopCtx.fillRect(0, top, 1024, 128);
+  shopCtx.strokeStyle = '#' + tint.toString(16).padStart(6, '0'); shopCtx.lineWidth = 5;
+  shopCtx.strokeRect(8, top + 8, 1008, 112);
+  shopCtx.fillStyle = shopCtx.strokeStyle; shopCtx.shadowColor = shopCtx.fillStyle; shopCtx.shadowBlur = 14;
+  shopCtx.font = 'bold 80px sans-serif'; shopCtx.textAlign = 'center'; shopCtx.textBaseline = 'middle';
+  shopCtx.fillText(shopNames[i], 512, top + 66); shopCtx.shadowBlur = 0;
+  const sign = new THREE.PlaneGeometry(5.5, 0.65), uv = sign.attributes.uv;
+  for (let j = 0; j < uv.count; j++) uv.setY(j, (uv.getY(j) + 3 - i) / 4);
+  sign.rotateY(facing > 0 ? 0 : Math.PI); sign.translate(x, 3.64, front + facing * 0.15); signParts.push(sign);
+}
+// Bordürler, banklar, çöp kutuları, yangın muslukları ve durak aynı partileri kullanır.
+for (const [x, , z] of buildings) {
+  for (const side of [-1, 1]) {
+    detailRows.push([x + side * 5.7, 0.19, z, 0.16, 0.32, 11.5, 0x8c969b], [x, 0.19, z + side * 5.7, 11.5, 0.32, 0.16, 0x8c969b]);
+  }
+}
+for (const [x, z] of [[-8, -14], [8, 14], [-14, 8], [14, -8]]) {
+  shopRows.push([x, 0.7, z, 0.75, 1.1, 0.75, 0x355a50]);
+  detailRows.push([x, 1.28, z, 0.84, 0.1, 0.84, 0x1c3035], [x, 0.9, z + 0.38, 0.4, 0.18, 0.04, 0x101c26]);
+  shopRows.push([x + 1.8, 0.5, z, 2.1, 0.5, 0.7, 0x77614c], [x + 1.8, 0.95, z - 0.28, 2.1, 0.6, 0.15, 0x77614c]);
+  for (const dx of [1, 2.6]) detailRows.push([x + dx, 0.25, z, 0.12, 0.5, 0.6, 0x263a40]);
+}
+for (const [x, z] of [[-7, -21], [7, 21], [21, -7], [-21, 7]]) {
+  shopRows.push([x, 0.45, z, 0.35, 0.8, 0.35, 0xa33e30]);
+  detailRows.push([x, 0.84, z, 0.45, 0.12, 0.45, 0xca723d], [x, 0.53, z, 0.65, 0.16, 0.18, 0xca723d]);
+}
+for (const x of [6.5, 10.5]) shopRows.push([x, 1.55, -24, 0.12, 3.1, 0.12, 0x334b50]);
+shopRows.push([8.5, 3.1, -24, 4.4, 0.16, 1.8, 0x334b50], [8.5, 1.4, -24.7, 4, 2.6, 0.12, 0x334b50], [8.5, 0.5, -24.2, 3.2, 0.6, 0.6, 0x77614c]);
+lightRows.push([8.5, 2.9, -24, 3.5, 0.04, 0.2, 0xffd8a0]);
+function coloredCity(rows, material, solid) {
+  const mesh = instances(material, rows, solid), color = new THREE.Color();
+  for (let i = 0; i < rows.length; i++) mesh.setColorAt(i, color.setHex(rows[i][6]));
+  return mesh;
+}
+coloredCity(shopRows, new THREE.MeshStandardMaterial({color: 0xffffff, emissive: 0x34302a, emissiveIntensity: 0.28, roughness: 0.85}), true);
+coloredCity(detailRows, mat(0xffffff), false);
+coloredCity(lightRows, new THREE.MeshBasicMaterial({color: 0xffffff}), false);
+const shopTexture = new THREE.CanvasTexture(shopAtlas); shopTexture.colorSpace = THREE.SRGBColorSpace;
+scene.add(new THREE.Mesh(mergeGeometries(signParts), new THREE.MeshBasicMaterial({map: shopTexture})));
+for (const part of signParts) part.dispose();
 const stars=new Float32Array(180*3);for(let i=0;i<180;i++){const a=Math.random()*Math.PI*2,y=25+Math.random()*55,r=Math.sqrt(85*85-y*y);stars.set([Math.cos(a)*r,y,Math.sin(a)*r],i*3);}
 const starGeo=new THREE.BufferGeometry();starGeo.setAttribute('position',new THREE.BufferAttribute(stars,3));scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0x8198bd,size:0.1,fog:false})));
 
@@ -413,7 +497,7 @@ function move(x,z){if(!Number.isFinite(x)||!Number.isFinite(z))return false;read
   moveB.x=Math.max(-39.7,Math.min(39.7,moveA.x+x));let blocked=false;
   for (let i = 0; i < covers.length; i++) {
     const b = covers[i];
-    if (b.max.y <= body.feet + 0.45 + 1e-6) continue;
+    if (b.max.y <= body.feet + 0.45 + 1e-6 || b.min.y >= body.feet + 1.9) continue; // basamak altı ya da kafa üstü (tavan, kapı kirişi)
     if (moveA.z > b.min.z - 0.3 && moveA.z < b.max.z + 0.3 &&
         Math.max(moveA.x, moveB.x) > b.min.x - 0.3 && Math.min(moveA.x, moveB.x) < b.max.x + 0.3) {
       blocked = true;
@@ -423,7 +507,7 @@ function move(x,z){if(!Number.isFinite(x)||!Number.isFinite(z))return false;read
   if(blocked)moveB.x=moveA.x;const nextZ=Math.max(-39.7,Math.min(39.7,moveA.z+z));blocked=false;
   for (let i = 0; i < covers.length; i++) {
     const b = covers[i];
-    if (b.max.y <= body.feet + 0.45 + 1e-6) continue;
+    if (b.max.y <= body.feet + 0.45 + 1e-6 || b.min.y >= body.feet + 1.9) continue; // basamak altı ya da kafa üstü (tavan, kapı kirişi)
     if (moveB.x > b.min.x - 0.3 && moveB.x < b.max.x + 0.3 &&
         Math.max(moveA.z, nextZ) > b.min.z - 0.3 && Math.min(moveA.z, nextZ) < b.max.z + 0.3) {
       blocked = true;
@@ -1537,7 +1621,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.game = { weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, jump, body, wrecks, pickups }; // test/hata ayıklama için
+window.game = { weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, jump, body, wrecks, pickups }; // test/hata ayıklama için
 </script>
 </body>
 </html>
