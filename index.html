@@ -1083,7 +1083,7 @@ function spawnRobot(type = 'Asker') {
   const def = enemyTypes[type], carrier = type === 7, size = def.size;
   if (!enemySpawn(carrier ? 7 : 0.92 * size, carrier ? 4 : 0.52 * size, !carrier)) return null;
   const d = new THREE.SkinnedMesh(robotModels[carrier ? 2 : type === 4 ? 1 : 0],
-    new THREE.MeshStandardMaterial({color:def.color, emissive:0x110811, metalness:0.65, roughness:0.65}));
+    new THREE.MeshStandardMaterial({color:def.color, emissive:0x3a4048, metalness:0.65, roughness:0.65}));
   const bones = [new THREE.Bone(), new THREE.Bone(), new THREE.Bone(), new THREE.Bone()];
   for (const bone of bones) d.add(bone);
   d.bind(new THREE.Skeleton(bones)); d.frustumCulled = false;
@@ -1176,7 +1176,7 @@ function updateRobot(d, dt) {
   u.bones[2].rotation.x = -u.bones[1].rotation.x;
   u.bones[3].rotation.x = u.flash > 0 ? -0.15 : 0;
   d.rotation.z = u.stagger > 0 ? 0.12 : 0;
-  d.material.emissive.setHex(u.flash > 0 ? 0x553322 : 0x110811);
+  d.material.emissive.setHex(u.flash > 0 ? 0x553322 : 0x3a4048);
   d.updateMatrixWorld(true);
   if (u.type === 5) {
     if (distance < 1.4 && Math.abs(head.y - d.position.y) < 2 && coverHit(d.position, head) === Infinity) {
@@ -1329,7 +1329,7 @@ function damageDrone(d, damage) {
   if (wrecks.length >= 6) explodeWreck(wrecks[0]);
   drones.splice(drones.indexOf(d), 1);
   scene.remove(u.bar);
-  d.material.emissive.setHex(0x110811);
+  d.material.emissive.setHex(0x3a4048);
   u.vy = 0; u.smokeTime = 0;
   u.spin = (Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 2);
   wrecks.push(d);
@@ -1762,7 +1762,7 @@ function update(dt) {
     d.updateMatrixWorld();u.eye.lookAt(head);
     u.red.visible=Math.sin(state.t*5+d.id)>-0.2;u.green.visible=!u.red.visible;
     u.flash = Math.max(0, u.flash - dt);
-    d.material.emissive.setHex(u.flash > 0 ? 0xffffff : 0x110811); updateBar(d);
+    d.material.emissive.setHex(u.flash > 0 ? 0xffffff : 0x3a4048); updateBar(d);
   }
   for (let i = orbs.length - 1; i >= 0; i--) {
     if (orbs[i].userData.homing) {
