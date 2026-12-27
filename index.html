@@ -30,7 +30,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 
 // ---------- sahne ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1)); // yüksek DPI ekranlarda piksel sayısını 4 katına çıkarmasın
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
@@ -52,6 +52,8 @@ const scene = new THREE.Scene();
 scene.background=new THREE.Color(0x231c24);scene.fog=new THREE.Fog(0x231c24,15,65);
 scene.environmentIntensity = 0.45;
 const visualTime = { value: 0 };
+// Ortam durumu: hava/ışık sistemi yazar; parçacıklar ve silahlar okur. wetness 0 kuru – 1 ıslak, daylight 0 gece – 1 gündüz.
+const environment = { name: 'Yağmurlu gece', wetness: 1, daylight: 0, wind: 1.1 };
 const skyMaterial = new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false,
   vertexShader: `varying vec3 skyDirection;
