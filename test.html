@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><title>Oyun testi</title></head>
+<body style="font:16px sans-serif">
+<!-- Oyunu sessiz açar ve kuralları gerçek mermiyle dener. Sonuç: window.testResult. Yerel sunucuda aç: /test.html -->
+<h1 id="summary">Çalışıyor…</h1><pre id="log"></pre>
+<iframe id="game" src="index.html?sessiz" width="800" height="600"></iframe>
+<script type="module">
+const frame = document.getElementById('game'), lines = [];
+let failed = 0;
+function check(name, actual, expected) {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected);
+  if (!ok) failed++;
+  lines.push(`${ok ? 'GEÇTİ' : 'KALDI'}  ${name}: ${JSON.stringify(actual)}${ok ? '' : ' (beklenen ' + JSON.stringify(expected) + ')'}`);
+}
+async function run() {
+  while (!frame.contentWindow.game?.modelAssets) await new Promise(r => setTimeout(r, 50));
+  const g = frame.contentWindow.game; await g.modelAssets.ready;
+  const V = g.camera.position.constructor, M = g.camera.matrixWorld.constructor;
+  const savedBest = localStorage.getItem('droneSavunmasiRekor');
+  const step = n => { for (let i = 0; i < n; i++) { g.state.hp = 99; g.scene.updateMatrixWorld(); g.update(1 / 60); g.updateAtmosphere(1 / 60); } };
+  // Tek hedef bırakıp yakın mesafeden ateş eder, verilen hasarı döndürür.
+  const shoot = (d, target, offset, weapon = 0) => {
+    g.setWeapon(0, weapon); const w = g.weapons[0]; w.cooldown = w.reload = 0; w.ammo[weapon] = 5;
+    d.userData.hp = 1e6; const origin = target.clone().add(offset);
+    g.fire(origin, target.clone().sub(origin).normalize(), null, 0); return Math.round(1e6 - d.userData.hp);
+  };
+  const alone = kind => { g.restart(); g.player.position.set(0, 0, 6); step(1); const d = g.spawnRobot(kind); g.state.pending = 0; return d; };
+  const side = new V(4, 0, 0), above = new V(0, 4, 0), front = new V(0, 0, 4), back = new V(0, 0, -4);
+
+  check('modeller yüklendi', [g.modelAssets.guns, g.modelAssets.enemies], ['ready', 'ready']);
+  // Bütün bosslar farklı yerlerden doğabilmeli; doğamazsa dalga kilitlenir.
+  for (const kind of ['DEV ROBOT', 'ANA GEMİ', 'ÇELİK YILAN', 'ÖRÜMCEK TANK']) {
+    const spawned = [[0, 0], [-14, -11], [36, 36], [0, -37]].map(([x, z]) => { g.restart(); g.player.position.set(x, 0, z); step(1); return !!g.spawnBoss(kind); });
+    check(kind + ' doğuyor', spawned, [true, true, true, true]);
+  }
+  const asker = alone('Asker'); asker.position.set(0, asker.position.y, 0);
+  check('Asker gövde/kafa', [shoot(asker, asker.position, front), shoot(asker, asker.position.clone().setY(asker.position.y + 0.67), front)], [1, 2]);
+  const shield = alone('Kalkanlı'); shield.position.set(0, shield.position.y, 0); shield.rotation.y = 0;
+  check('Kalkanlı ön/arka', [shoot(shield, shield.position, front), shoot(shield, shield.position, back)], [0, 1]);
+  const serpent = alone('ÇELİK YILAN');
+  const ring = i => { const m = new M(); serpent.userData.segments.getMatrixAt(i, m); return new V().setFromMatrixPosition(m); };
+  for (const seconds of [0, 4, 5]) {
+    step(1 + seconds * 60);
+    check(`yılan +${seconds} sn halka 2/7, zayıf halka, keskin nişancı`,
+      [shoot(serpent, ring(2), above), shoot(serpent, ring(7), above), shoot(serpent, ring(4), above), Math.max(...[side, above, front, back].map(from => shoot(serpent, ring(2), from, 4)))], [1, 1, 2, 6]);
+  }
+  // Vurulan robotun ışığı normal halinden parlak olmalı.
+  const glow = alone('Asker'), sum = () => { const c = glow.material.emissive; return c.r + c.g + c.b; };
+  step(1); const calm = sum(); g.damageDrone(glow, 0.1); step(1);
+  check('vurulunca parlıyor', sum() > calm * 2, true);
+  // Boss dalgaları sonuna kadar gidebilmeli.
+  g.restart(); g.player.position.set(0, 0, 0);
+  for (const wave of [5, 10, 15, 20, 25, 40]) {
+    g.state.wave = wave - 1; g.startWave(); let frames = 0;
+    while ((g.state.pending > 0 || g.drones.length) && frames++ < 6000) {
+      step(1); if (frames % 30 === 0) for (const d of [...g.drones]) g.damageDrone(d, d.userData.boss ? d.userData.maxHp / 6 : 1e5);
+    }
+    check(`dalga ${wave} bitiyor`, g.state.pending + g.drones.length, 0);
+  }
+  if (savedBest === null) localStorage.removeItem('droneSavunmasiRekor'); else localStorage.setItem('droneSavunmasiRekor', savedBest);
+}
+try { await run(); } catch (error) { failed++; lines.push('HATA  ' + error.stack); }
+document.getElementById('summary').textContent = failed ? `${failed} test KALDI` : `${lines.length} testin hepsi GEÇTİ`;
+document.getElementById('log').textContent = lines.join('\n');
+window.testResult = {failed, lines};
+</script></body></html>

@@ -1137,10 +1137,9 @@ async function warmModels(meshes) {
   if (renderer.compileAsync && renderer.extensions.has('KHR_parallel_shader_compile')) await renderer.compileAsync(stage, camera, scene);
   else renderer.compile(stage, camera, scene);
 }
-function setModelPivots(mesh, pivots, keepPose = false) {
+function setModelPivots(mesh, pivots) {
   for (let i = 0; i < pivots.length; i++) {
-    if (keepPose) mesh.skeleton.bones[i].position.add(pivots[i]);
-    else mesh.skeleton.bones[i].position.copy(pivots[i]);
+    mesh.skeleton.bones[i].position.copy(pivots[i]);
     mesh.skeleton.boneInverses[i].makeTranslation(-pivots[i].x, -pivots[i].y, -pivots[i].z);
   }
 }
@@ -1213,7 +1212,6 @@ async function loadGunAssets() {
     for (const w of weapons) w.models.forEach((model, i) => {
       const mesh = model.children.find(o => o.isSkinnedMesh), t = built[i]; mesh.geometry = t.geometry; mesh.material = material;
       if (t.lens) model.getObjectByName('lens').geometry = t.lens;
-      setModelPivots(mesh, t.pivots, true);
       for (let hand = 0; hand < (i ? 2 : 1); hand++) {
         const n = 4 + hand * 3, p = t.fingers[hand]; mesh.skeleton.bones[n].position.copy(p);
         mesh.skeleton.boneInverses[n].makeTranslation(-p.x, -p.y, -p.z);
@@ -1288,12 +1286,12 @@ function applyEnemyAsset(d) {
   } else if (u.type === 8) {
     keepHitVolume(u.segments); u.segments.geometry = importedEnemies.templates.yilansegment.geometry;
     u.segments.material = importedEnemies.material;
+    for (let i = 0; i < 9; i++) if (i !== 4) u.segments.setColorAt(i, d.material.color);
     fitModelEye(u.eye, [0, 0.12, 0.58], [4.5, 0.7, 0.7]);
   } else if (u.type === 9) {
     u.legMesh.geometry = importedEnemies.templates.legs.geometry; u.legMesh.material = importedEnemies.legMaterial;
     fitModelEye(u.eye, [0, 0.22 / 0.7, 0.84 / 1.7], [4.4 / 1.4, 0.8 / 0.7, 0.8 / 1.7]);
   }
-  d.userData.importedModel = true;
 }
 const aimOrigin = new THREE.Vector3(), aimDir = new THREE.Vector3(), aimQ = new THREE.Quaternion();
 function drawAmmo(w) {
@@ -1621,13 +1619,13 @@ function spawnSpecialBoss(type) {
     for (let i = 0; i < 9; i++) segments.setColorAt(i, effectColor.setHex(i === 4 ? 0xff5522 : def.color));
     scene.add(segments); d.userData.segments = segments;
     const weak = new THREE.Mesh(eyeGeo, eyeMat); weak.scale.setScalar(8); scene.add(weak); d.userData.weak = weak;
-    // İkinci zayıf nokta da baş gibi aynı boss hasar yoluna gider.
-    weak.raycast = function(raycaster, hits) { const first = hits.length; THREE.Mesh.prototype.raycast.call(this, raycaster, hits); for (let i = first; i < hits.length; i++) hits[i].object = eye; };
     d.raycast = function(raycaster, hits) {
       THREE.Mesh.prototype.raycast.call(this, raycaster, hits);
       const first = hits.length; segments.raycast(raycaster, hits);
-      for (let i = first; i < hits.length; i++) hits[i].object = d;
-      weak.raycast(raycaster, hits);
+      for (let i = first; i < hits.length; i++) {
+        hits[i].object = hits[i].instanceId === 4 ? eye : d; // parlayan halka zayıf nokta
+        delete hits[i].instanceId; // delici mermi aynı yılanı iki kez saymasın
+      }
     };
   } else {
     d.scale.set(1.4, 0.7, 1.7);
@@ -1650,7 +1648,7 @@ function updateSpecialBoss(d, dt) {
   sampleBoss(u.path, u.travel, d.position, pathTangent);
   pathLook.copy(d.position).add(pathTangent); d.lookAt(pathLook);
   d.rotation.z = u.type === 8 ? pathBank(u.path, u.travel, pathTangent) : 0;
-  d.material.emissive.setHex(u.flash > 0 ? 0x885522 : u.exposed ? 0x663010 : 0x152029);
+  d.material.emissive.setHex(u.flash > 0 ? 0xffaa66 : u.exposed ? 0x663010 : 0x152029);
   if (u.type === 8) {
     for (let i = 0; i < 9; i++) {
       sampleBoss(u.path, u.travel - (i + 1) * 0.98, robotNext, pathTangent);
@@ -1659,6 +1657,7 @@ function updateSpecialBoss(d, dt) {
       if (i === 4) u.weak.position.copy(robotNext);
     }
     u.segments.instanceMatrix.needsUpdate = true;
+    u.segments.boundingSphere = null; // three.js bunu ilk atışta saklar; hareketli halkalarda bayatlar
     if ((u.cool -= dt) <= 0 && coverHit(d.position, head) === Infinity) { launchOrb(d); u.cool = 1.6; }
   } else {
     u.eye.visible = u.exposed;
@@ -1799,7 +1798,7 @@ function updateRobot(d, dt) {
   u.bones[2].rotation.x = -u.bones[1].rotation.x;
   u.bones[3].rotation.x = u.flash > 0 ? -0.15 : 0;
   d.rotation.z = carrier ? pathBank(u.path, u.travel, pathTangent) : u.stagger > 0 ? 0.12 : 0;
-  d.material.emissive.setHex(u.flash > 0 ? 0x553322 : 0x3a4048);
+  d.material.emissive.setHex(u.flash > 0 ? 0xffaa66 : 0x3a4048);
   d.updateMatrixWorld(true);
   if (u.type === 5) {
     if (distance < 1.4 && Math.abs(head.y - d.position.y) < 2 && coverHit(d.position, head) === Infinity) {
