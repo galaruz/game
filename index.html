@@ -21,7 +21,7 @@
 </script>
 </head>
 <body>
-<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · B: silah menüsü · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · Sağ kol yukarı / Boşluk: zıpla · Y: çömel. Masaüstü: tıkla = fareyi kilitle (360° bakış), tıkla = ateş, Esc = bırak · B: silah menüsü · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel · Sağ tık: nişan al (dürbünlü silahlar) · Quest: dürbünlü silahı gözüne yaklaştır = yakınlaştır</div>
+<div id="info">Quest: ENTER VR · Tetik: ateş · Kavrama: silah · A/X: doldur · B: silah menüsü · Sol kol: hareket · Sağ kol: dön / aşağı: çömel · Sağ kol yukarı / Boşluk: zıpla · Y: çömel. H: hava / saat · Masaüstü: tıkla = fareyi kilitle (360° bakış), tıkla = ateş, Esc = bırak · B: silah menüsü · 1-6: silah · R: doldur · WASD: hareket · Q/E: dön · C: çömel · Sağ tık: nişan al (dürbünlü silahlar) · Quest: dürbünlü silahı gözüne yaklaştır = yakınlaştır</div>
 <div id="crosshair" style="display:none;position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #000a;pointer-events:none"></div>
 <div id="scope" aria-hidden="true"></div>
 <script type="module">
@@ -53,52 +53,70 @@ scene.background=new THREE.Color(0x231c24);scene.fog=new THREE.Fog(0x231c24,15,6
 scene.environmentIntensity = 0.45;
 const visualTime = { value: 0 };
 // Ortam durumu: hava/ışık sistemi yazar; parçacıklar ve silahlar okur. wetness 0 kuru – 1 ıslak, daylight 0 gece – 1 gündüz.
-const environment = { name: 'Yağmurlu gece', wetness: 1, daylight: 0, wind: 1.1 };
-const skyMaterial = new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false,
-  vertexShader: `varying vec3 skyDirection;
-    void main() { skyDirection = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `varying vec3 skyDirection;
-    void main() {
-      vec3 d = normalize(skyDirection);
-      vec3 horizon = vec3(0.0052, 0.0075, 0.017);
-      vec3 color = mix(horizon, vec3(0.001, 0.0025, 0.010), smoothstep(0.0, 0.65, d.y));
-      color += vec3(0.012, 0.004, 0.001) * pow(max(0.0, 1.0 - abs(d.y)), 12.0);
-      float moon = dot(d, normalize(vec3(-0.45, 0.58, -0.68)));
-      color += vec3(0.35, 0.40, 0.48) * smoothstep(0.99972, 0.99980, moon);
-      color += vec3(0.006, 0.009, 0.015) * pow(max(moon, 0.0), 180.0);
-      gl_FragColor = vec4(color, 1.0);
+const environment = {name:'Yağmurlu gece',wetness:1,daylight:0,wind:1.1,
+  grade:{exposure:1.15,saturation:1,contrast:1,tint:[1,1,1]}};
+const weatherPresets=[
+  ['Yağmurlu gece',1,0,1.1,0.82,1,0.12,0x172435,1.15,0.9,1.06,1,0.98,1],
+  ['Açık gece',0,0,0.25,0.12,0,0.32,0x14253d,1.2,0.9,1.04,0.94,0.98,1.06],
+  ['Gün doğumu',0.35,0.45,0.45,0.3,0,0.09,0xb87b66,1,0.96,1.02,1.05,1,0.94],
+  ['Bulutlu gündüz',0.15,0.8,0.7,0.96,0,0.6,0x7e929e,0.95,0.88,0.98,1,1,1],
+  ['Güneşli gündüz',0,1,0.35,0.08,0,0.8,0x81b4df,0.95,1,1.03,1,1,1],
+  ['Fırtına',1,0.13,2.4,1,1,0.22,0x26333c,1.1,0.78,1.06,0.94,0.98,1.03]
+];
+const atmosphere={sun:{value:new THREE.Vector3(-0.45,0.12,-0.68).normalize()},
+  horizon:{value:new THREE.Color(0x172435)},day:{value:0},cloud:{value:0.82},
+  rain:{value:1},wind:{value:1.1},wet:{value:1},time:visualTime};
+// Sis ve gökyüzü aynı yönsel ufuk rengini kullanır.
+const horizonGLSL=`vec3 horizonColor(vec3 d,vec3 base){
+  float warm=max(0.0,base.r-base.b);
+  return base+vec3(0.5,0.18,0.025)*warm*pow(max(dot(d.xz,normalize(vec2(-0.45,-0.68))),0.0),8.0);
+}`;
+THREE.ShaderChunk.fog_pars_vertex+='\n#ifdef USE_FOG\nvarying vec3 atmosphereDirection;\n#endif';
+THREE.ShaderChunk.fog_vertex+=`
+#ifdef USE_FOG
+  vec4 fogWorld=vec4(transformed,1.0);
+  #ifdef USE_INSTANCING
+    fogWorld=instanceMatrix*fogWorld;
+  #endif
+  atmosphereDirection=(modelMatrix*fogWorld).xyz-cameraPosition;
+#endif`;
+THREE.ShaderChunk.fog_pars_fragment+='\n#ifdef USE_FOG\nvarying vec3 atmosphereDirection;\n'+horizonGLSL+'\n#endif';
+THREE.ShaderChunk.fog_fragment=THREE.ShaderChunk.fog_fragment.replace('fogColor, fogFactor','horizonColor(normalize(atmosphereDirection),fogColor), fogFactor');
+const skyMaterial=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,uniforms:atmosphere,
+  vertexShader:`varying vec3 skyDirection;void main(){skyDirection=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+  fragmentShader:`varying vec3 skyDirection;uniform vec3 sun,horizon;uniform float day,cloud,time,wind;
+    ${horizonGLSL}
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.0),f.x),f.y);}
+    void main(){vec3 d=normalize(skyDirection);float h=max(d.y,0.0),mu=dot(d,sun);
+      float air=exp(-h*5.0),rayleigh=0.75*(1.0+mu*mu);
+      float mie=0.025/pow(max(0.06,1.7225-1.7*mu),1.5);
+      vec3 color=mix(vec3(0.003,0.008,0.023)*(1.0-day)+vec3(0.055,0.24,0.58)*day*rayleigh,horizonColor(d,horizon),air);
+      color+=vec3(1.0,0.65,0.3)*mie*day*(1.0-cloud)*h;
+      color+=vec3(5.0,3.4,1.8)*smoothstep(0.99965,0.99985,mu)*day*(1.0-cloud);
+      float moon=dot(d,normalize(vec3(0.45,0.58,0.68)));
+      color+=vec3(0.45,0.52,0.65)*smoothstep(0.99965,0.99985,moon)*(1.0-day);
+      vec2 cp=d.xz/(h+0.18)*3.0+vec2(time*wind*0.008,0.0);
+      float n=noise(cp)*0.67+noise(cp*2.1)*0.33;
+      float clouds=smoothstep(1.0-cloud,1.18-cloud,n)*smoothstep(0.0,0.18,h);
+      color=mix(color,mix(vec3(0.012,0.017,0.025),vec3(0.58,0.62,0.65),day),clouds*0.85);
+      gl_FragColor=vec4(color,1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
-    }`
-});
-const skyGeometry = new THREE.SphereGeometry(90, 24, 12);
-const sky = new THREE.Mesh(skyGeometry, skyMaterial); scene.add(sky);
-// A tiny reflection scene is captured once; no live reflection or shadow passes.
-const reflectionScene = new THREE.Scene();
-reflectionScene.add(new THREE.Mesh(skyGeometry, skyMaterial));
-const reflectionGeometry = new THREE.BoxGeometry(1, 1, 1);
-const reflectionMaterials = [0xffb667, 0x81bfff, 0xff238e].map(color =>
-  new THREE.MeshBasicMaterial({color, toneMapped: false}));
-for (let i = 0; i < 30; i++) {
-  const block = new THREE.Mesh(reflectionGeometry, reflectionMaterials[i % 3]);
-  const angle = i * Math.PI * 2 / 30;
-  block.position.set(Math.cos(angle) * 12, (i % 5) * 1.8 - 1, Math.sin(angle) * 12);
-  block.scale.set(i % 3 === 2 ? 2.5 : 0.6, i % 3 === 2 ? 0.3 : 1.3, 0.5);
-  block.lookAt(0, block.position.y, 0); reflectionScene.add(block);
+    }`});
+const skyGeometry=new THREE.SphereGeometry(90,24,12),sky=new THREE.Mesh(skyGeometry,skyMaterial);scene.add(sky);
+const reflectionScene=new THREE.Scene();reflectionScene.add(new THREE.Mesh(skyGeometry,skyMaterial));
+const pmrem=new THREE.PMREMGenerator(renderer);let environmentTarget;
+function refreshEnvironment(){const previous=environmentTarget;
+  environmentTarget=pmrem.fromScene(reflectionScene,0,0.1,100);scene.environment=environmentTarget.texture;
+  if(previous)previous.dispose();
 }
-const pmrem = new THREE.PMREMGenerator(renderer);
-const reflectionTarget = new THREE.WebGLCubeRenderTarget(128, {type: THREE.HalfFloatType});
-renderer.toneMapping = THREE.NoToneMapping;
-new THREE.CubeCamera(0.1, 100, reflectionTarget).update(renderer, reflectionScene);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-const environmentTarget = pmrem.fromCubemap(reflectionTarget.texture);
-scene.environment = environmentTarget.texture;
-pmrem.dispose(); reflectionTarget.dispose(); reflectionGeometry.dispose();
-for (const material of reflectionMaterials) material.dispose();
+refreshEnvironment();
 const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.05,110);camera.position.set(0,1.6,0);
 const player=new THREE.Group();scene.add(player);player.add(camera);
-scene.add(new THREE.HemisphereLight(0x839cce,0x30364a,1.05));
+const hemisphere=new THREE.HemisphereLight(0x839cce,0x30364a,1.05);scene.add(hemisphere);
+const sunlight=new THREE.DirectionalLight(0xb9d4ff,0.4);scene.add(sunlight);
 const covers=[],solids=[],cityGeo=new THREE.BoxGeometry(1,1,1),cityMatrix=new THREE.Matrix4(),cityQ=new THREE.Quaternion(),cityP=new THREE.Vector3(),cityS=new THREE.Vector3();
 function instances(material,rows,solid=false){const m=new THREE.InstancedMesh(cityGeo,material,rows.length);
   for(let i=0;i<rows.length;i++){const r=rows[i];cityP.set(r[0],r[1],r[2]);cityS.set(r[3],r[4],r[5]);cityMatrix.compose(cityP,cityQ,cityS);m.setMatrixAt(i,cityMatrix);
@@ -106,44 +124,68 @@ function instances(material,rows,solid=false){const m=new THREE.InstancedMesh(ci
   }scene.add(m);if(solid)solids.push(m);return m;
 }
 const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:0.9});
-const roadCanvas = Object.assign(document.createElement('canvas'), {width: 512, height: 512});
-const roughCanvas = roadCanvas.cloneNode(), rc = roadCanvas.getContext('2d'), rough = roughCanvas.getContext('2d');
-rc.fillStyle = '#565c65'; rc.fillRect(0, 0, 512, 512);
-rough.fillStyle = '#c8c8c8'; rough.fillRect(0, 0, 512, 512);
-for (let i = 0; i < 24000; i++) {
-  const x = Math.random() * 512, y = Math.random() * 512;
-  rc.fillStyle = Math.random() < 0.5 ? '#ffffff12' : '#00000020'; rc.fillRect(x, y, 1, 1);
-}
-for (let i = 0; i < 35; i++) {
-  const x = Math.random() * 512, y = Math.random() * 512;
-  for (const ctx of [rc, rough]) {
-    ctx.strokeStyle = ctx === rc ? '#242932' : '#dddddd'; ctx.lineWidth = 0.7;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 9, y + 18); ctx.lineTo(x + 5, y + 32); ctx.stroke();
+// Çukurlar yalnız aşağı oyulur; oyun ve ayak düzlemi y=0 kalır.
+function roadHeight(x,z){return -0.03*(0.5+0.5*Math.sin(x*Math.PI*2/7)*Math.cos(z*Math.PI*2/7));}
+function surfaceTextures(sidewalk=false){
+  const size=256,data=new Uint8Array(size*size*4),normals=new Uint8Array(data.length),rough=new Uint8Array(data.length),heights=new Uint8Array(data.length);
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const i=(y*size+x)*4,u=x/size*7,v=y/size*7;
+    const h=0.5+0.5*Math.sin(u*Math.PI*2/7)*Math.cos(v*Math.PI*2/7);
+    const grain=Math.random()*24,joint=sidewalk&&(x%64<2||y%64<2);
+    const crack=Math.abs(Math.sin(u*Math.PI*4/7+Math.sin(v*Math.PI*6/7)*2))<0.035;
+    const patch=Math.sin(u*Math.PI*6/7)*Math.sin(v*Math.PI*6/7)>0.68;
+    const r=Math.hypot(u-3.5,v-3.5),lid=!sidewalk&&r<0.36;
+    let c=(sidewalk?133:79)+grain-(crack?30:0)-(patch?12:0)-(joint?35:0);
+    if(lid)c=43+(Math.sin(u*90)>0?15:0)+(r>0.31?25:0);
+    data.set([c,c+3,c+6,255],i);
+    normals.set([128+(grain-12)*0.5+Math.cos(u*Math.PI*2/7)*Math.cos(v*Math.PI*2/7)*12,128-Math.sin(u*Math.PI*2/7)*Math.sin(v*Math.PI*2/7)*12,255,255],i);
+    rough.set([210+grain,210+grain,210+grain,255],i);heights.set([h*255,h*255,h*255,255],i);
   }
+  return [data,normals,rough,heights].map((pixels,i)=>{
+    const t=new THREE.DataTexture(pixels,size,size);t.wrapS=t.wrapT=THREE.RepeatWrapping;
+    t.magFilter=THREE.LinearFilter;t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;
+    t.anisotropy=4;if(i===0)t.colorSpace=THREE.SRGBColorSpace;t.needsUpdate=true;return t;
+  });
 }
-// Periodic ellipses keep the puddle and roughness tiles seamless.
-for (let i = 0; i < 16; i++) {
-  const x = Math.random() * 512, y = Math.random() * 512, rx = 12 + Math.random() * 60, ry = 8 + Math.random() * 23;
-  for (const dx of [-512, 0, 512]) for (const dy of [-512, 0, 512]) for (const ctx of [rc, rough]) {
-    ctx.fillStyle = ctx === rc ? '#272e38' : '#202020';
-    ctx.beginPath(); ctx.ellipse(x + dx, y + dy, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
-  }
+const roadMaps=surfaceTextures(),sidewalkMaps=surfaceTextures(true);
+const aoCanvas=Object.assign(document.createElement('canvas'),{width:512,height:512});
+const aoTexture=new THREE.CanvasTexture(aoCanvas);
+function wetMaterial(color,roughness,sidewalk=false){
+  const maps=sidewalk?sidewalkMaps:roadMaps;
+  const material=new THREE.MeshStandardMaterial({color,map:maps[0],normalMap:maps[1],roughnessMap:maps[2],roughness,metalness:0.05});
+  material.onBeforeCompile=shader=>{
+    Object.assign(shader.uniforms,{surfaceWet:atmosphere.wet,surfaceRain:atmosphere.rain,surfaceTime:visualTime,heightMap:{value:maps[3]},contactAO:{value:aoTexture}});
+    shader.vertexShader='varying vec3 surfaceWorld;\n'+shader.vertexShader;
+    shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+      vec4 sp=vec4(position,1.0);
+      #ifdef USE_INSTANCING
+        sp=instanceMatrix*sp;
+      #endif
+      surfaceWorld=(modelMatrix*sp).xyz;
+      vMapUv=surfaceWorld.xz/7.0;vNormalMapUv=vMapUv;vRoughnessMapUv=vMapUv;`);
+    shader.fragmentShader='varying vec3 surfaceWorld; uniform float surfaceWet,surfaceRain,surfaceTime; uniform sampler2D heightMap,contactAO;\n'+shader.fragmentShader;
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      float low=texture2D(heightMap,vMapUv).r;
+      float puddle=smoothstep(1.02-surfaceWet*0.94,1.10-surfaceWet*0.94,low)*surfaceWet;
+      diffuseColor.rgb*=mix(1.0,0.46,puddle)*texture2D(contactAO,surfaceWorld.xz/80.0+0.5).r;`);
+    shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,0.075,puddle);`);
+    shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      normal=normalize(mix(normal,nonPerturbedNormal,puddle*0.95));
+      vec2 rippleP=fract(surfaceWorld.xz*2.0)-0.5;
+      float ripplePhase=fract(surfaceTime*1.3+sin(dot(floor(surfaceWorld.xz*2.0),vec2(12.9898,78.233)))*43758.5453);
+      float radius=length(rippleP),ring=sin((radius-ripplePhase*0.65)*60.0)*exp(-abs(radius-ripplePhase*0.65)*24.0)*(1.0-ripplePhase);
+      normal+=mat3(viewMatrix)*vec3(rippleP.x,0.0,rippleP.y)*ring*0.07*puddle*surfaceRain;normal=normalize(normal);`);
+  };return material;
 }
-const roadTexture = new THREE.CanvasTexture(roadCanvas), roughTexture = new THREE.CanvasTexture(roughCanvas);
-roadTexture.colorSpace = THREE.SRGBColorSpace;
-for (const texture of [roadTexture, roughTexture]) {
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.anisotropy = 4;
-}
-function wetMaterial(color, roughness) {
-  const material = new THREE.MeshStandardMaterial({color, map: roadTexture, roughnessMap: roughTexture, roughness, metalness: 0.12});
-  material.onBeforeCompile = shader => {
-    shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>
-      vec4 surfacePosition = modelMatrix * instanceMatrix * vec4(position, 1.0);
-      vMapUv = surfacePosition.xz / 7.0; vRoughnessMapUv = vMapUv;`);
-  };
-  return material;
-}
-const floor=instances(wetMaterial(0x858d99, 0.95),[[0,-0.12,0,80,0.2,80]]);solids.push(floor);
+const groundGeometry=new THREE.PlaneGeometry(80,80,160,160);groundGeometry.rotateX(-Math.PI/2);
+const groundPositions=groundGeometry.attributes.position;
+for(let i=0;i<groundPositions.count;i++)groundPositions.setY(i,roadHeight(groundPositions.getX(i),groundPositions.getZ(i)));
+groundGeometry.computeVertexNormals();groundGeometry.computeBoundingBox();
+console.assert(groundGeometry.boundingBox.min.y>=-0.030001&&groundGeometry.boundingBox.max.y<=0.000001,'Zemin ayak düzlemini aşmamalı');
+const floor=new THREE.Mesh(groundGeometry,wetMaterial(0xffffff,1));scene.add(floor);
+// Mermiler kabartmalı ızgara yerine görünmez düz kutuya çarpar: hem ucuz hem oyun düzlemi y=0.
+const floorHit=new THREE.Mesh(cityGeo,floor.material);floorHit.scale.set(80,0.2,80);floorHit.position.y=-0.1;floorHit.visible=false;scene.add(floorHit);solids.push(floorHit);
 const winCanvas=Object.assign(document.createElement('canvas'),{width:1024,height:1024}),wc=winCanvas.getContext('2d');
 for (let variant = 0; variant < 4; variant++) {
   const left = variant * 256, columns = [8, 6, 10, 5][variant], step = 240 / columns;
@@ -161,18 +203,23 @@ for (let variant = 0; variant < 4; variant++) {
     }
   }
 }
+// Çerçeveler aynı atlasın kabartma ve pürüz haritasına da işlenir.
+const facadeRough=winCanvas.cloneNode(),frc=facadeRough.getContext('2d');frc.drawImage(winCanvas,0,0);
+const fd=frc.getImageData(0,0,1024,1024);
+for(let i=0;i<fd.data.length;i+=4){const c=fd.data[i];fd.data[i]=fd.data[i+1]=fd.data[i+2]=c<45?75:205;}
+frc.putImageData(fd,0,0);const facadeDetail=new THREE.CanvasTexture(facadeRough);
 const winTex=new THREE.CanvasTexture(winCanvas);winTex.colorSpace=THREE.SRGBColorSpace;
 const buildings=[],sidewalks=[],marks=[],poles=[],lamps=[],cars=[],cabins=[],wheels=[],barriers=[],crates=[];
 for(const x of [-30,-14,14,30])for(const z of [-30,-14,14,30]){const h=10+Math.random()*22;buildings.push([x,h/2,z,9,h,9]);sidewalks.push([x,0.12,z,11.5,0.25,11.5]);}
 const shopDoors = [];
 const shopBuildings = buildings.filter(b => Math.abs(b[0]) === 14 && Math.abs(b[2]) === 14);
 const towerRows = buildings.map(b => shopBuildings.includes(b) ? [b[0], (b[4] + 3.5) / 2, b[2], 9, b[4] - 3.5, 9] : b);
-const facadeMaterial = new THREE.MeshStandardMaterial({map:winTex,emissiveMap:winTex,emissive:0xffffff,emissiveIntensity:0.55,roughness:0.72});
+const facadeMaterial = new THREE.MeshStandardMaterial({map:winTex,emissiveMap:winTex,emissive:0xffffff,emissiveIntensity:0.55,roughness:0.9,roughnessMap:facadeDetail,bumpMap:facadeDetail,bumpScale:0.035});
 facadeMaterial.onBeforeCompile = shader => {
   shader.vertexShader = 'attribute vec3 facadeOffset; varying float facadeWall;\n' + shader.vertexShader;
   shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>
     vec2 facadeUv = vec2((uv.x * 0.94 + 0.03) * 0.25 + facadeOffset.x, uv.y * facadeOffset.z + facadeOffset.y);
-    vMapUv = facadeUv; vEmissiveMapUv = facadeUv; facadeWall = 1.0 - abs(normal.y);`);
+    vMapUv = facadeUv; vEmissiveMapUv = facadeUv; vBumpMapUv=facadeUv;vRoughnessMapUv=facadeUv; facadeWall = 1.0 - abs(normal.y);`);
   shader.fragmentShader = 'varying float facadeWall;\n' + shader.fragmentShader;
   shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
     diffuseColor.rgb = mix(vec3(0.035), diffuseColor.rgb, facadeWall);`);
@@ -187,16 +234,18 @@ for (let i = 0; i < buildings.length; i++) {
   towers.setColorAt(i, facadeTint.setHSL(0.56 + Math.random() * 0.1, 0.08 + Math.random() * 0.12, 0.68 + Math.random() * 0.2));
 }
 towers.geometry.setAttribute('facadeOffset', new THREE.InstancedBufferAttribute(facadeOffsets, 3));
-winTex.wrapT = THREE.RepeatWrapping; winTex.anisotropy = 4;
-instances(wetMaterial(0x858a90, 1),sidewalks,true);
+facadeDetail.wrapT=THREE.RepeatWrapping;winTex.wrapT = THREE.RepeatWrapping; winTex.anisotropy = 4;
+instances(wetMaterial(0xffffff,1,true),sidewalks,true);
 const paintCanvas = Object.assign(document.createElement('canvas'), {width: 128, height: 128}), pc = paintCanvas.getContext('2d');
 pc.fillStyle = '#b9b998'; pc.fillRect(0, 0, 128, 128);
 for (let i = 0; i < 1100; i++) { pc.fillStyle = '#363e4a'; pc.fillRect(Math.random() * 128, Math.random() * 128, 1 + Math.random() * 3, 1); }
 const paintTexture = new THREE.CanvasTexture(paintCanvas); paintTexture.colorSpace = THREE.SRGBColorSpace;
 for(const x of [-22,0,22])for(let z=-38;z<40;z+=5)marks.push([x,0.005,z,0.12,0.015,2],[z,0.005,x,2,0.015,0.12]);instances(new THREE.MeshStandardMaterial({map:paintTexture,roughness:0.65}),marks);
 for(const x of [-5,5,-23,23])for(const z of [-34,-18,8,28]){poles.push([x,2.3,z,0.12,4.6,0.12]);lamps.push([x,4.6,z,0.65,0.12,0.4]);}
-instances(mat(0x202735),poles);instances(new THREE.MeshBasicMaterial({color:0xffd8a0}),lamps);
-for(const x of [-5,5]){const l=new THREE.PointLight(0xffc483,18,13,2);l.position.set(x,4.4,-5);scene.add(l);}
+const lampMaterial=new THREE.MeshBasicMaterial({color:0xffd8a0});
+instances(mat(0x202735),poles);instances(lampMaterial,lamps);
+const streetLights=[];
+for(const x of [-5,5]){const l=new THREE.PointLight(0xffc483,18,13,2);l.position.set(x,4.4,-5);scene.add(l);streetLights.push(l);}
 for(const [x,z] of [[3,-8],[-3,10],[22,4],[-22,-5],[3,26],[-3,-27]]){cars.push([x,0.55,z,1.9,0.85,4]);cabins.push([x,1.12,z,1.6,0.65,2]);for(const dx of [-0.98,0.98])for(const dz of [-1.2,1.2])wheels.push([x+dx,0.35,z+dz,0.22,0.65,0.65]);}
 instances(new THREE.MeshStandardMaterial({color:0x263b4b,metalness:0.65,roughness:0.27}),cars,true);instances(new THREE.MeshStandardMaterial({color:0x152130,metalness:0.35,roughness:0.18}),cabins,true);instances(mat(0x080b10),wheels);
 for(const [x,z] of [[-3,-5],[4,5],[-22,12],[22,-14],[0,-18]])barriers.push([x,0.6,z,2.5,1.2,0.65]);
@@ -292,6 +341,13 @@ for (const x of [6.5, 10.5]) shopRows.push([x, 1.55, -24, 0.12, 3.1, 0.12, 0x334
 shopRows.push([8.5, 3.1, -24, 4.4, 0.16, 1.8, 0x334b50], [8.5, 1.4, -24.7, 4, 2.6, 0.12, 0x334b50], [8.5, 0.5, -24.2, 3.2, 0.6, 0.6, 0x77614c]);
 lightRows.push([8.5, 2.9, -24, 3.5, 0.04, 0.2, 0xffd8a0]);
 function coloredCity(rows, material, solid) {
+  if(solid)material.onBeforeCompile=shader=>{
+    shader.vertexShader='varying vec3 shopLocal;\n'+shader.vertexShader;
+    shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nshopLocal=position;');
+    shader.fragmentShader='varying vec3 shopLocal;\n'+shader.fragmentShader;
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      diffuseColor.rgb*=0.72+0.28*smoothstep(-0.5,0.1,shopLocal.y)*(1.0-0.25*pow(abs(shopLocal.x)*2.0,8.0));`);
+  };
   const mesh = instances(material, rows, solid), color = new THREE.Color();
   for (let i = 0; i < rows.length; i++) mesh.setColorAt(i, color.setHex(rows[i][6]));
   return mesh;
@@ -303,9 +359,9 @@ const shopTexture = new THREE.CanvasTexture(shopAtlas); shopTexture.colorSpace =
 scene.add(new THREE.Mesh(mergeGeometries(signParts), new THREE.MeshBasicMaterial({map: shopTexture})));
 for (const part of signParts) part.dispose();
 const stars=new Float32Array(180*3);for(let i=0;i<180;i++){const a=Math.random()*Math.PI*2,y=25+Math.random()*55,r=Math.sqrt(85*85-y*y);stars.set([Math.cos(a)*r,y,Math.sin(a)*r],i*3);}
-const starGeo=new THREE.BufferGeometry();starGeo.setAttribute('position',new THREE.BufferAttribute(stars,3));scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0x8198bd,size:0.1,fog:false})));
+const starGeo=new THREE.BufferGeometry();starGeo.setAttribute('position',new THREE.BufferAttribute(stars,3));const starField=new THREE.Points(starGeo,new THREE.PointsMaterial({color:0x8198bd,size:0.1,fog:false,transparent:true}));scene.add(starField);
 
-// ---------- procedural atmosphere (five extra draws per eye) ----------
+// ---------- atmosfer ----------
 const roofRows = [], tankRows = [], beaconRows = [];
 for (let i = 0; i < buildings.length; i++) {
   const [x, , z, , height] = buildings[i];
@@ -335,11 +391,11 @@ rainGeometry.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3
 rainGeometry.setAttribute('streakEnd', new THREE.BufferAttribute(rainEnds, 1));
 const rainOrigin = {value: new THREE.Vector3()};
 const rain = new THREE.LineSegments(rainGeometry, new THREE.ShaderMaterial({
-  transparent: true, depthWrite: false, uniforms: {time: visualTime, origin: rainOrigin},
-  vertexShader: `uniform float time; uniform vec3 origin; attribute float streakEnd; varying float rainAlpha;
+  transparent: true, depthWrite: false, uniforms: {time:visualTime,origin:rainOrigin,rainAmount:atmosphere.rain,wind:atmosphere.wind},
+  vertexShader: `uniform float time; uniform float wind; uniform vec3 origin; attribute float streakEnd; varying float rainAlpha;
     void main() {
       vec3 p = position;
-      p.x = mod(p.x - time * 1.1 - origin.x, 36.0) - 18.0 + origin.x;
+      p.x = mod(p.x - time * wind - origin.x, 36.0) - 18.0 + origin.x;
       p.z = mod(p.z - origin.z, 36.0) - 18.0 + origin.z;
       p.y = mod(p.y - time * 13.0, 20.0) + max(0.0, origin.y - 6.0);
       p += vec3(0.025, 0.28, 0.0) * streakEnd;
@@ -348,8 +404,8 @@ const rain = new THREE.LineSegments(rainGeometry, new THREE.ShaderMaterial({
       rainAlpha *= smoothstep(0.0, 0.3, p.y);
       gl_Position = projectionMatrix * mv;
     }`,
-  fragmentShader: `varying float rainAlpha;
-    void main() { gl_FragColor = vec4(0.25, 0.38, 0.55, rainAlpha);
+  fragmentShader: `uniform float rainAmount; varying float rainAlpha;
+    void main() { gl_FragColor = vec4(0.25, 0.38, 0.55, rainAlpha*rainAmount);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`
@@ -358,16 +414,16 @@ rain.frustumCulled = false; scene.add(rain);
 
 const coneGeometry = new THREE.ConeGeometry(1.8, 4.4, 12, 1, true);
 const cones = new THREE.InstancedMesh(coneGeometry, new THREE.ShaderMaterial({
-  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms:{day:atmosphere.day},
   vertexShader: `varying vec2 coneUv; varying float coneDistance;
     void main() {
       coneUv = uv; vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
       coneDistance = length(mv.xyz); gl_Position = projectionMatrix * mv;
     }`,
-  fragmentShader: `varying vec2 coneUv; varying float coneDistance;
+  fragmentShader: `uniform float day; varying vec2 coneUv; varying float coneDistance;
     void main() {
       float alpha = sin(coneUv.y * 3.14159) * 0.035 * (1.0 - smoothstep(10.0, 40.0, coneDistance));
-      gl_FragColor = vec4(0.6, 0.38, 0.16, alpha);
+      gl_FragColor = vec4(0.6, 0.38, 0.16, alpha*(1.0-day*0.95));
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`
@@ -387,11 +443,12 @@ const glowColors = new THREE.InstancedBufferAttribute(new Float32Array(128 * 3),
 glowGeometry.setAttribute('glowCenter', glowCenters); glowGeometry.setAttribute('glowColor', glowColors);
 const glowMesh = new THREE.Mesh(glowGeometry, new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  uniforms: {glowMap: {value: glowTexture}, time: visualTime},
-  vertexShader: `attribute vec4 glowCenter; attribute vec3 glowColor; uniform float time;
+  uniforms: {glowMap: {value: glowTexture}, time: visualTime, day:atmosphere.day},
+  vertexShader: `attribute vec4 glowCenter; attribute vec3 glowColor; uniform float time; uniform float day;
     varying vec2 glowUv; varying vec3 glowTint; varying float glowFade;
     void main() {
       glowUv = uv; glowTint = glowColor;
+      if(abs(glowCenter.w)>0.8||glowCenter.w<0.0)glowTint*=1.0-day*0.94;
       vec4 mv = viewMatrix * vec4(glowCenter.xyz, 1.0);
       glowFade = 1.0 - smoothstep(15.0, 65.0, length(mv.xyz));
       float size = abs(glowCenter.w);
@@ -415,11 +472,81 @@ for (const lamp of lamps) addGlow(lamp[0], 4.5, lamp[2], 0.9, 0xffd8a0);
 for (const [x, z, color] of [[-14,-9.38,0xff168d],[14,9.38,0x16caff],[-30,25.38,0x963cff]]) addGlow(x, 5, z, 3, color);
 for (const [x, y, z] of beaconRows) addGlow(x, y, z, -0.6, 0xff2433);
 const staticGlowCount = glowCount;
+// Kutuların temas izleri bir kez pişirilir; stereo için ek geçiş yok.
+const ac=aoCanvas.getContext('2d'),aoScale=512/80;
+ac.fillStyle='#fff';ac.fillRect(0,0,512,512);
+for(const box of covers){
+  if(box.min.y>0.65)continue;
+  const x=(box.min.x+40)*aoScale,y=(40-box.max.z)*aoScale;
+  const w=(box.max.x-box.min.x)*aoScale,h=(box.max.z-box.min.z)*aoScale;
+  ac.shadowColor='#0009';ac.shadowBlur=7;ac.fillStyle='#777';ac.fillRect(x,y,w,h);
+}
+ac.shadowBlur=0;aoTexture.needsUpdate=true;
+let environmentIndex=0,environmentBlend=1,lastWeatherWave=0,lastWeatherTime=0,reflectionPending=false;
+const weatherFrom=new Float64Array(14),weatherNow=new Float64Array(14),weatherTo=new Float64Array(14);
+const weatherHorizonFrom=atmosphere.horizon.value.clone(),weatherHorizonTo=weatherHorizonFrom.clone();
+const nightLight=new THREE.Color(0x839cce),dayLight=new THREE.Color(0xdce9ef);
+const nightGround=new THREE.Color(0x30364a),dayGround=new THREE.Color(0x55534a);
+const moonLight=new THREE.Color(0xb9d4ff),sunColor=new THREE.Color(0xffe4b8),dawnColor=new THREE.Color(0xff9855);
+for(let i=1;i<14;i++)weatherNow[i]=weatherPresets[0][i];
+const nightDecor=[];
+console.assert(weatherPresets.length===6&&weatherPresets.every(p=>p.length===14&&p[1]>=0&&p[1]<=1&&p[2]>=0&&p[2]<=1),'Hava ön ayarları geçerli olmalı');
+// Yalnız şehir süsleri; düşman ve mermi malzemeleri bu listeye girmez.
+scene.traverse(o=>{if(o.material?.isMeshBasicMaterial&&o!==starField)nightDecor.push([o.material,o.material.color.clone()]);});
+function setEnvironment(nameOrIndex){
+  const index=typeof nameOrIndex==='string'?weatherPresets.findIndex(p=>p[0]===nameOrIndex):nameOrIndex;
+  if(!Number.isInteger(index)||index<0||index>=weatherPresets.length)return false;
+  environmentIndex=index;environment.name=weatherPresets[index][0];
+  weatherFrom.set(weatherNow);weatherHorizonFrom.copy(atmosphere.horizon.value);
+  for(let i=1;i<14;i++)weatherTo[i]=weatherPresets[index][i];
+  weatherHorizonTo.setHex(weatherPresets[index][7]);environmentBlend=0;reflectionPending=true;return true;
+}
+addEventListener('keydown',e=>{if(e.code==='KeyH'&&!e.repeat&&!renderer.xr.isPresenting)setEnvironment((environmentIndex+1)%weatherPresets.length);});
+function updateEnvironment(dt){
+  if(state.wave<lastWeatherWave||state.t<lastWeatherTime)setEnvironment(0);
+  else if(Math.floor((Math.max(1,state.wave)-1)/2)!==Math.floor((Math.max(1,lastWeatherWave)-1)/2))
+    setEnvironment(Math.floor((Math.max(1,state.wave)-1)/2)%weatherPresets.length);
+  lastWeatherWave=state.wave;lastWeatherTime=state.t;
+  if(environmentBlend<1){
+    environmentBlend=Math.min(1,environmentBlend+dt/4);
+    const t=environmentBlend*environmentBlend*(3-2*environmentBlend);
+    for(let i=1;i<14;i++)weatherNow[i]=THREE.MathUtils.lerp(weatherFrom[i],weatherTo[i],t);
+    atmosphere.horizon.value.lerpColors(weatherHorizonFrom,weatherHorizonTo,t);
+  }
+  environment.wetness=atmosphere.wet.value=weatherNow[1];
+  environment.daylight=atmosphere.day.value=weatherNow[2];
+  environment.wind=atmosphere.wind.value=weatherNow[3];
+  atmosphere.cloud.value=weatherNow[4];atmosphere.rain.value=weatherNow[5];
+  atmosphere.sun.value.set(-0.45,weatherNow[6],-0.68).normalize();
+  const day=environment.daylight,grade=environment.grade;
+  grade.exposure=weatherNow[8];grade.saturation=weatherNow[9];grade.contrast=weatherNow[10];
+  for(let i=0;i<3;i++)grade.tint[i]=weatherNow[11+i];
+  renderer.toneMappingExposure=grade.exposure;
+  scene.fog.color.copy(atmosphere.horizon.value);scene.fog.near=15;scene.fog.far=65+day*30-atmosphere.rain.value*8;
+  // Tek yumuşak parlama, aralarında en az 11 saniye karanlık kalır.
+  const flashPhase=visualTime.value%12;
+  const flash=environmentIndex===5&&flashPhase<0.7?Math.sin(flashPhase/0.7*Math.PI)*0.65:0;
+  hemisphere.color.lerpColors(nightLight,dayLight,day);hemisphere.groundColor.lerpColors(nightGround,dayGround,day);
+  hemisphere.intensity=1.05+day*1.05+flash;
+  sunlight.color.lerpColors(moonLight,sunColor,day);
+  if(day>0.05&&day<0.65)sunlight.color.lerp(dawnColor,(1-weatherNow[6])*0.6);
+  sunlight.intensity=0.3+day*2.2*(1-atmosphere.cloud.value*0.85);sunlight.position.copy(atmosphere.sun.value).multiplyScalar(50);
+  scene.environmentIntensity=0.45+day*0.35;
+  facadeMaterial.emissiveIntensity=0.55*(1-day*0.94);
+  gunMaterial.emissiveIntensity=0.9*(1-day*0.93);
+  gunMaterial.envMapIntensity=3.5-day*2.5;
+  for(let i=0;i<streetLights.length;i++)streetLights[i].intensity=18*(1-day*0.98);
+  for(let i=0;i<nightDecor.length;i++)nightDecor[i][0].color.copy(nightDecor[i][1]).multiplyScalar(1-day*0.82);
+  starField.material.opacity=(1-day)*(1-atmosphere.cloud.value*0.9);starField.position.copy(head);
+  rain.visible=quality>0&&atmosphere.rain.value>0.01;cones.visible=quality>0&&day<0.95;
+  if(reflectionPending&&environmentBlend===1){refreshEnvironment();reflectionPending=false;}
+}
 function updateAtmosphere(dt) {
   visualTime.value += dt;
+  updateEnvironment(dt);
   sky.position.copy(head); rainOrigin.value.copy(head);
   glowCount = staticGlowCount;
-  for (const list of [drones, wrecks]) for (const d of list) {
+  for(let listIndex=0;listIndex<2;listIndex++)for(const d of (listIndex===0?drones:wrecks)){
     d.updateWorldMatrix(true, false);
     glowPoint.copy(d.userData.eye.position).applyMatrix4(d.matrixWorld);
     addGlow(glowPoint.x, glowPoint.y, glowPoint.z, 0.4 * d.scale.x, 0xff1633);
@@ -1570,6 +1697,7 @@ function hurt(source, damage = 1) {
   drawHud();
 }
 function restart() {
+  setEnvironment(0);
   while (drones.length) remove(drones, drones[drones.length - 1]);
   while (orbs.length) remove(orbs, orbs[orbs.length - 1]);
   while(grenades.length)remove(grenades,grenades[grenades.length-1]);
@@ -1905,7 +2033,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.game = { weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups }; // test/hata ayıklama için
+window.game = { setEnvironment, environment, updateAtmosphere, weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups }; // test/hata ayıklama için
 </script>
 </body>
 </html>
