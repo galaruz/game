@@ -1109,13 +1109,15 @@ function atlasMaterial(root) {
 }
 function readableModel(material, gun = false) {
   material.envMapIntensity = 1.4; material.side = THREE.DoubleSide;
-  if (gun) { material.emissive.setHex(0x8090a0); material.emissiveMap = material.map; material.emissiveIntensity = 0.6; }
+  if (gun) material.emissive.setHex(0x59636e);
   material.onBeforeCompile = shader => {
     shader.uniforms.modelDay = atmosphere.day;
     shader.fragmentShader = 'uniform float modelDay;\n' + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\n totalEmissiveRadiance *= 1.0-modelDay*0.93;' +
-      (gun ? '' : '\n totalEmissiveRadiance += emissive*diffuseColor.rgb*(1.2+3.2*(1.0-modelDay));'));
+      '#include <emissivemap_fragment>\n totalEmissiveRadiance *= ' + (gun ? '0.0' : '1.0-modelDay*0.93') + ';' +
+      '\n totalEmissiveRadiance += emissive*diffuseColor.rgb*(1.2+3.2*(1.0-modelDay));');
+    // Silah dokusunun siyaha yakın tonlarını aç; göze yakın olduğu için detay görünmeli.
+    if (gun) shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n diffuseColor.rgb = pow(diffuseColor.rgb, vec3(0.62));');
   };
   material.customProgramCacheKey = () => 'glb-readable-' + gun;
   bindGrade({material}); return material;
