@@ -3,7 +3,7 @@
 Çalıştırma: blender --background --factory-startup --python blender/build_models.py --
   --quality final [--only guns|hands|enemies] [--verify]
 --verify tek başına mevcut üç dosyayı yeniden içe aktarır; üretim yapmaz.
---round 0|1|2 önizleme iyileştirmelerini yeniden üretir (varsayılan 2).
+--round 0|1|2 selects the preview review folder (default 2).
 Oyun uzayı metre, Y yukarı; silah -Z, düşman +Z. Blender uzayı (x,-z,y).
 Silah body/action/magazine pivotları (0,0,0); action +Z, şarjör -Y hareket eder.
 El finger pivotu (0.025,-0.025,0), destek elinde X aynalanır.
@@ -23,7 +23,10 @@ import sys
 import tempfile
 
 import bpy
+import bmesh
 from mathutils import Vector
+from mathutils.geometry import tessellate_polygon
+from bpy_extras.object_utils import world_to_camera_view
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'assets'
@@ -216,36 +219,6 @@ def join_node(root, name, pivot=(0, 0, 0)):
     return o
 
 
-def fuse_glove(budget=1800):
-    # Parmak ve avuç kesişimleri tek sürekli deri yüzeyine dönüştürülür.
-    global PARTS
-    select(PARTS); bpy.ops.object.join(); o=bpy.context.object
-    bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
-    remesh=o.modifiers.new('Kesintisiz eldiven','REMESH')
-    remesh.mode='VOXEL'; remesh.voxel_size=.0017; remesh.use_smooth_shade=True
-    bpy.ops.object.modifier_apply(modifier=remesh.name)
-    smooth=o.modifiers.new('Deri yumuşatma','SMOOTH'); smooth.factor=.8; smooth.iterations=3
-    bpy.ops.object.modifier_apply(modifier=smooth.name)
-    dec=o.modifiers.new('Oyun topolojisi','DECIMATE'); dec.ratio=min(1,budget/max(1,triangles(o)))
-    bpy.ops.object.modifier_apply(modifier=dec.name)
-    o.data.materials.clear(); o.data.materials.append(MATS['cloth'])
-    PARTS=[o]
-
-
-def stock(fold=False):
-    if fold:
-        for y in [.012, -.037]:
-            box((0,y,.155), (.016,.013,.25))
-        tube((0,-.01,.035), .024,.028,'edge')
-    else:
-        tube((0,0,.13),.014,.22)
-        box((0,-.02,.20),(.045,.075,.16),'polymer')
-        box((0,.025,.18),(.046,.025,.13),'polymer')
-    box((0,-.025,.28),(.051,.12,.022),'rubber')
-    for y in [-.065,-.04,-.015,.01]:
-        box((0,y,.292),(.04,.005,.003),'polymer',0)
-
-
 def lens(root, z, y, width, height):
     # Yerel UV lensin tamamında 0..1; atlas dışında basit malzeme.
     if 'lens' not in MATS:
@@ -273,117 +246,362 @@ def lens(root, z, y, width, height):
     return join_node(root,'lens')
 
 
+def gun_surfaces():
+    for name,color,rough,metal,grain in [
+        ('gunmetal',(.055,.065,.075),.48,.88,700),
+        ('gunedge',(.15,.17,.19),.4,.92,900),
+        ('charcoal',(.012,.016,.01),.79,0,720),
+        ('fde',(.07,.05,.026),.82,0,650),
+        ('walnut',(.026,.009,.0035),.58,0,30),
+        ('glovefabric',(.065,.038,.017),.94,0,1100),
+        ('sleeve',(.022,.029,.017),.96,0,900),
+        ('gloveleather',(.009,.011,.008),.73,0,800),
+        ('seam',(.23,.17,.095),.95,0,450)]:
+        m=material(name,color,rough,metal,grain)
+        n,l=m.node_tree.nodes,m.node_tree.links
+        p=n.get('Principled BSDF'); noise=n.get('Noise Texture')
+        ramps=[node for node in n if node.type=='VALTORGB']
+        ramps[0].color_ramp.elements[0].color=(*[v*.82 for v in color],1)
+        ramps[1].color_ramp.elements[0].position=.515
+        ramps[1].color_ramp.elements[1].position=.62
+        ramps[1].color_ramp.elements[1].color=(.18,.18,.18,1)
+        roughness=n.new('ShaderNodeMapRange')
+        roughness.inputs['From Min'].default_value=0
+        roughness.inputs['From Max'].default_value=1
+        roughness.inputs['To Min'].default_value=rough*.65
+        roughness.inputs['To Max'].default_value=min(1,rough*1.17)
+        l.new(noise.outputs['Fac'],roughness.inputs[0]); l.new(roughness.outputs[0],p.inputs['Roughness'])
+        base=p.inputs['Base Color'].links[0].from_socket
+        ao=n.new('ShaderNodeAmbientOcclusion'); ao.inputs['Distance'].default_value=.012
+        dirt=n.new('ShaderNodeMixRGB'); dirt.blend_type='MULTIPLY'; dirt.inputs[0].default_value=.65
+        l.new(base,dirt.inputs[1]); l.new(ao.outputs['AO'],dirt.inputs[2]); l.new(dirt.outputs[0],p.inputs['Base Color'])
+        if name=='walnut':
+            mapping=n.new('ShaderNodeVectorMath'); mapping.operation='MULTIPLY'
+            coord=n.new('ShaderNodeTexCoord'); l.new(coord.outputs['Object'],mapping.inputs[0])
+            mapping.inputs[1].default_value=(14,.4,12)
+            l.new(mapping.outputs[0],noise.inputs[0])
+            noise.inputs['Scale'].default_value=22
+            n.get('Bump').inputs['Distance'].default_value=.00035
+
+
+def rounded(o, width=.002, segments=3):
+    weight_name='__mod_weightednormals_faceweight'
+    weights=o.data.attributes.get(weight_name) or o.data.attributes.new(weight_name,'INT','FACE')
+    weights.data.foreach_set('value',[2]*len(o.data.polygons))
+    select([o]); mod=o.modifiers.new('Machined radii','BEVEL')
+    mod.width=width; mod.segments=segments; mod.harden_normals=True; mod.face_strength_mode='FSTR_NEW'
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    weights=o.data.attributes[weight_name].data
+    for face in o.data.polygons: face.use_smooth=face.use_smooth or weights[face.index].value<2
+    mod=o.modifiers.new('Face normals','WEIGHTED_NORMAL'); mod.keep_sharp=True
+    mod.use_face_influence=True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    return o
+
+
+def profile(points, width, mat='gunmetal', bevel=.002, x=0):
+    # Side outlines are in (muzzle-axis Z, height Y); widths may taper per station.
+    widths=[width]*len(points) if isinstance(width,(float,int)) else width
+    assert len(widths)==len(points) and len(points)>=3
+    verts=[xyz((x+side*w/2,y,z)) for side in [-1,1] for (z,y),w in zip(points,widths)]
+    count=len(points)
+    outline=[Vector((z,y,0)) for z,y in points]
+    cap=tessellate_polygon([outline])
+    faces=[tuple(reversed(tri)) for tri in cap]+[tuple(i+count for i in tri) for tri in cap]
+    faces += [(j,(j+1)%count,(j+1)%count+count,j+count) for j in range(count)]
+    mesh=bpy.data.meshes.new('contour'); mesh.from_pydata(verts,[],faces); mesh.update()
+    o=bpy.data.objects.new('contour',mesh); bpy.context.collection.objects.link(o)
+    finish(o,mat)
+    select([o]); bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.normals_make_consistent(inside=False); bpy.ops.object.mode_set(mode='OBJECT')
+    return rounded(o,bevel) if bevel else o
+
+
+def cut(o, cutter):
+    select([o]); mod=o.modifiers.new('Functional opening','BOOLEAN'); mod.operation='DIFFERENCE'
+    mod.solver='EXACT'; mod.object=cutter
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    PARTS.remove(cutter); bpy.data.objects.remove(cutter,do_unlink=True)
+
+
+def sweep(points, radius, mat='gunmetal'):
+    curve=bpy.data.curves.new('formed contour','CURVE'); curve.dimensions='3D'
+    curve.resolution_u=3; curve.bevel_depth=radius; curve.bevel_resolution=1
+    spline=curve.splines.new('BEZIER'); spline.bezier_points.add(len(points)-1)
+    for bp,p in zip(spline.bezier_points,points):
+        bp.co=xyz(p); bp.handle_left_type='AUTO'; bp.handle_right_type='AUTO'
+    o=bpy.data.objects.new('formed contour',curve); bpy.context.collection.objects.link(o)
+    select([o]); bpy.ops.object.convert(target='MESH')
+    return finish(bpy.context.object,mat,smooth=True)
+
+
+def pin(p, r=.003, axis=(1,0,0)):
+    tube(p,r,.002,'gunedge',r*.38,axis,sides=8)
+
+
+def trigger_group(z=-.045, scale=1):
+    sweep([(0,-.019,z+.023),(0,-.049,z+.025),(0,-.062,z+.009),
+           (0,-.061,z-.025),(0,-.05,z-.039),(0,-.021,z-.036)],.0035*scale)
+    sweep([(0,-.019,z+.002),(0,-.035,z-.006),(0,-.047,z-.003)],.0025,'gunedge')
+
+
+def ergonomic_grip(mat='charcoal'):
+    stations=[(-.017,.006,.03,.042),(-.03,.008,.031,.044),(-.047,.014,.029,.043),
+              (-.064,.019,.028,.04),(-.082,.024,.029,.037),(-.09,.026,.027,.031)]
+    verts=[]; faces=[]; sides=16
+    for y,z,w,d in stations:
+        for j in range(sides):
+            c,s=math.cos(j*math.tau/sides),math.sin(j*math.tau/sides)
+            verts.append(xyz((math.copysign(abs(c)**.65,c)*w/2,y,z+math.copysign(abs(s)**.8,s)*d/2)))
+    faces=[tuple(reversed(range(sides))),tuple(range(len(verts)-sides,len(verts)))]
+    for k in range(len(stations)-1):
+        for j in range(sides):
+            a=k*sides+j; b=k*sides+(j+1)%sides
+            faces.append((a,b,b+sides,a+sides))
+    mesh=bpy.data.meshes.new('Ergonomic backstrap'); mesh.from_pydata(verts,[],faces); mesh.update()
+    o=bpy.data.objects.new('Grip shell',mesh); bpy.context.collection.objects.link(o); finish(o,mat,smooth=True)
+    select([o]); bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.normals_make_consistent(inside=False); bpy.ops.object.mode_set(mode='OBJECT')
+    for x in [-.0148,.0148]:
+        profile([(.027,-.037),(-.005,-.033),(.005,-.075),(.014,-.083),(.034,-.079)],
+                .002,'gloveleather',.001,x)
+        for j in range(5):
+            sweep([(x,-.042-j*.007,.003+j*.0018),(x,-.045-j*.007,.025+j*.0018)],.00065,mat)
+    profile([(.024,-.016),(.036,-.013),(.043,-.018),(.034,-.025)],.029,mat,.0015)
+
+
+def tactical_stock(smg=False):
+    tube((0,0,.09),.012,.17,'gunmetal',sides=12)
+    if smg:
+        for x in [-.018,.018]: rod((x,0,.02),(x,-.011,.24),.004,'gunedge')
+    shell=profile([(.075,.012),(.12,.022),(.255,.007),(.277,-.008),(.276,-.087),
+                   (.247,-.081),(.232,-.042),(.135,-.038),(.095,-.022)],
+                  [.031,.039,.045,.046,.045,.045,.034,.031,.03],'charcoal',0)
+    cut(shell,profile([(.145,-.009),(.236,-.015),(.245,-.051),(.23,-.035),(.147,-.027)],.08,bevel=0))
+    rounded(shell,.003)
+    profile([(.268,.004),(.287,-.006),(.288,-.09),(.276,-.092),(.265,-.077)],.047,'gloveleather',.003)
+    profile([(.113,.022),(.241,.014),(.248,.002),(.13,.008)],.043,'fde',.002)
+    for y in [-.072,-.054,-.036,-.018]: box((0,y,.288),(.038,.0025,.003),'charcoal',0)
+    pin((.025,-.062,.259),.004)
+
+
+def rail(z, length, y=.044):
+    box((0,y,z),(.021,.008,length),'gunmetal',.001)
+    for j in range(int(length/.017)):
+        box((0,y+.006,z-length/2+.008+j*.017),(.027,.004,.008),'gunmetal',.0005)
+
+
+def muzzle_brake(end, radius=.014, length=.04, bore=.006):
+    o=tube((0,0,end+length/2),radius,length,'gunmetal',bore,sides=16)
+    for z in [end+length*.3,end+length*.7]:
+        cut(o,box((0,0,z),(radius*3,.01,.005),'dark',0))
+    rounded(o,.0006,2)
+    tube((0,0,end+length-.004),radius*1.04,.006,'gunedge',bore,sides=16)
+
+
+def curved_magazine(smg=False):
+    if smg:
+        points=[(-.096,-.022),(-.132,-.022),(-.136,-.092),(-.151,-.157),
+                (-.139,-.179),(-.11,-.17),(-.103,-.1)]
+    else:
+        points=[(-.093,-.025),(-.155,-.025),(-.163,-.082),(-.184,-.14),
+                (-.204,-.179),(-.171,-.194),(-.14,-.16),(-.116,-.096)]
+    profile(points,.028 if smg else .031,'gunmetal',.003)
+    for x in [-.0155,.0155]:
+        for j in range(5):
+            y=-.064-j*.022; z=-.118-j*j*(.0006 if smg else .0026)
+            sweep([(x,y,z-.019),(x,y-.005,z),(x,y-.009,z+.014)],.0015,'charcoal')
+    for x in [-.016,.016]:
+        for dz in [-.012,.006]:
+            points=[(x,-.045,-.117+dz*.5),(x,-.095,-.12+dz*.5),(x,-.147,-.128+dz*.5)] if smg else [(x,-.045,-.122+dz),(x,-.095,-.131+dz),(x,-.147,-.15+dz)]
+            sweep(points,.0008,'gunedge')
+
+
+def walnut_stock():
+    stations=[(.012,.013,-.035,.043),(.035,.009,-.078,.035),(.057,.004,-.084,.032),
+              (.086,-.002,-.06,.031),(.12,-.007,-.063,.035),(.18,-.009,-.08,.045),
+              (.25,-.017,-.11,.051),(.318,-.03,-.129,.052)]
+    verts=[]; faces=[]; sides=16
+    for z,top,bottom,width in stations:
+        for j in range(sides):
+            c,s=math.cos(j*math.tau/sides),math.sin(j*math.tau/sides)
+            verts.append(xyz((math.copysign(abs(c)**.45,c)*width/2,
+                              (top+bottom)/2+math.copysign(abs(s)**.55,s)*(top-bottom)/2,z)))
+    faces=[tuple(reversed(range(sides))),tuple(range(len(verts)-sides,len(verts)))]
+    for k in range(len(stations)-1):
+        for j in range(sides):
+            a=k*sides+j; b=k*sides+(j+1)%sides; faces.append((a,b,b+sides,a+sides))
+    mesh=bpy.data.meshes.new('Walnut wrist and dropped comb'); mesh.from_pydata(verts,[],faces); mesh.update()
+    o=bpy.data.objects.new('Shaped walnut',mesh); bpy.context.collection.objects.link(o); finish(o,'walnut',smooth=True)
+    select([o]); bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.normals_make_consistent(inside=False); bpy.ops.object.mode_set(mode='OBJECT')
+
+
 def guns(round_no):
-    roots=[]
+    gun_surfaces(); roots=[]
     for i in range(6):
         root=empty('gun'+str(i)); roots.append(root)
-        grip='wood' if i==2 else 'polymer'
-        box((0,-.035,.008),(.032,.09,.046),grip,rx=-.22)
-        # Açık tetik korkuluğu ve çerçeveye bağlı tetik.
-        box((0,-.065,-.05),(.012,.008,.064))
-        box((0,-.043,-.081),(.012,.045,.008),rx=.15)
-        box((0,-.04,-.045),(.009,.025,.008),rx=-.2)
+        if i!=2: ergonomic_grip('fde' if i==5 else 'charcoal')
+        trigger_group()
         if i==0:
-            box((0,-.016,-.067),(.031,.028,.21),'polymer')
-            tube((0,0,-.115),.009,.14,bore=.005)
+            frame=profile([(.03,-.009),(.017,-.022),(-.022,-.027),(-.075,-.025),
+                           (-.096,-.019),(-.173,-.018),(-.177,-.006),(-.145,.001),(.025,.001)],
+                          [.028,.029,.028,.026,.025,.024,.026,.028,.03],'charcoal',.0018)
+            tube((0,.012,-.105),.008,.16,'gunmetal',.0048,sides=20)
+            tube((0,-.009,-.127),.0035,.088,'gunedge',sides=12)
+            for j in range(4): box((0,-.020,-.11-j*.014),(.027,.004,.006),'gunmetal',.0006)
+            for x in [-.015,.015]:
+                pin((x,-.014,-.005)); pin((x,-.012,-.031),.0023)
+                profile([(.008,-.009),(-.026,-.009),(-.032,-.015),(.006,-.016)],.003,'gunmetal',.0006,x)
+                profile([(-.04,-.012),(-.051,-.012),(-.05,-.018),(-.041,-.018)],.003,'gunedge',.0005,x)
         elif i in [1,3]:
-            smg=i==3; front=-.25 if smg else -.46
-            box((0,0,-.07),(.046,.065,.22 if smg else .26))
-            box((0,-.006,-.2 if smg else -.31),(.047,.054,.1 if smg else .24),'polymer')
-            tube((0,0,-.29 if smg else -.51),.01,.1 if smg else .2,bore=.005)
-            tube((0,0,-.34 if smg else -.62),.016,.04,bore=.009)
-            for x in [-.024,.024]:
-                for j in range(3 if smg else 10):
-                    box((x,.005,front+j*.025),(.002,.013,.016),'dark',.0005)
-            length=.18 if smg else .42; z=-.095 if smg else -.22
-            box((0,.044,z),(.023,.012,length))
-            for j in range(int(length/.016)):
-                box((0,.052,z-length/2+j*.016),(.027,.005,.007),'edge',.0006)
-            stock(smg)
-            box((0,.064,-.08),(.038,.018,.048))
-            for x in [-.02,.02]:
-                box((x,.09,-.08),(.006,.045,.014))
-            box((0,.112,-.08),(.044,.005,.014))
-            if smg: box((0,-.071,-.225),(.027,.09,.033),'polymer')
+            smg=i==3; front=-.26 if smg else -.48
+            receiver=profile([(.042,.02),(.017,.034),(-.125,.034),(-.195,.026),
+                              (-.195,-.02),(-.161,-.037),(-.097,-.04),(-.081,-.023),(.03,-.019)],
+                             .043,bevel=0)
+            cut(receiver,box((.022,.013,-.075),(.027,.02,.058),'dark',.002))
+            cut(receiver,box((0,-.033,-.123),(.027,.026,.049),'dark',.001))
+            rounded(receiver,.002)
+            tube((.007,.007,-.076),.011,.062,'gunedge',sides=12)
+            well=profile([(-.085,-.019),(-.157,-.019),(-.164,-.045),(-.091,-.049)],.042,'gunmetal',0)
+            cut(well,box((0,-.034,-.115 if smg else -.124),(.031 if smg else .034,.08,.04 if smg else .065),'dark',.001))
+            rounded(well,.0018)
+            hg=profile([(-.179,.027),(front+.017,.025),(front,.012),(front,-.021),
+                        (front+.021,-.03),(-.182,-.028)], [.045,.038,.035,.035,.038,.045],
+                       'fde' if smg else 'charcoal',0)
+            count=3 if smg else 7
+            for j in range(count):
+                z=front+.028+j*(abs(front+.18)-.03)/count
+                cut(hg,box((0,.002,z),(.08,.012,.02),'dark',.002))
+            rounded(hg,.0015,3)
+            tube((0,0,(front+MUZZLES[i]+.04)/2),.0095,abs(front-MUZZLES[i]-.04),'gunmetal',.0048,sides=16)
+            muzzle_brake(MUZZLES[i])
+            tube((0,0,front-.009),.014,.02,'gunmetal',.009,sides=12)
+            rod((0,.018,-.18),(0,.018,front),.0035,'gunedge')
+            rail((front+.04)/2,abs(front)-.04)
+            tactical_stock(smg)
+            for x in [-.023,.023]:
+                pin((x,-.009,.012)); pin((x,-.016,-.161))
+                tube((x,-.008,-.023),.005,.003,'gunmetal',axis=(1,0,0),sides=12)
+                rod((x,-.008,-.023),(x,-.018,-.01),.002,'gunedge')
+            profile([(-.04,.005),(-.051,.006),(-.052,-.009),(-.042,-.008)],.005,'gunedge',.0007,-.025)
+            box((0,.064,-.08),(.036,.018,.046),'gunmetal',.002)
+            for x in [-.021,.021]: profile([(-.094,.064),(-.09,.112),(-.065,.112),(-.061,.064)],.006,'gunmetal',.001,x)
+            box((0,.113,-.078),(.046,.005,.029),'gunmetal',.001)
+            if smg:
+                profile([(-.223,-.025),(-.249,-.026),(-.256,-.105),(-.239,-.116),(-.222,-.094)],.028,'charcoal',.003)
+                for y in [-.05,-.064,-.078,-.092]: box((0,y,-.243),(.03,.003,.022),'gloveleather',.0007)
         elif i==2:
-            box((0,-.005,-.08),(.05,.063,.25))
-            tube((0,0,-.43),.013,.66,bore=.009)
-            box((0,-.035,.16),(.047,.09,.31),'wood',rx=-.1)
-            box((0,-.05,.32),(.052,.12,.018),'rubber')
-            box((0,.015,-.727),(.005,.008,.007),'edge')
+            receiver=profile([(.038,.025),(-.164,.025),(-.196,.006),(-.187,-.025),
+                              (-.127,-.039),(-.025,-.027),(.029,-.018)],.046,bevel=0)
+            cut(receiver,box((.023,.008,-.09),(.026,.021,.076),'dark',.002))
+            cut(receiver,box((0,-.028,-.095),(.028,.025,.079),'dark',.003))
+            rounded(receiver,.0025)
+            tube((.005,.003,-.084),.012,.075,'gunedge',sides=12)
+            tube((0,0,-.466),.0125,.588,'gunmetal',.009,sides=20)
+            walnut_stock()
+            profile([(.319,-.026),(.336,-.031),(.336,-.128),(.32,-.134)],.053,'gloveleather',.003)
+            for x in [-.018,.018]:
+                sweep([(x,-.03,.039),(x,-.047,.044),(x,-.069,.037)],.001,'gunmetal')
+            tube((0,.014,-.73),.0025,.006,'gunedge',axis=(0,1,0),sides=10)
+            box((0,.015,-.45),(.007,.004,.51),'gunmetal',.0005)
+            for z in [-.25,-.36,-.47,-.58,-.69]: box((0,.009,z),(.006,.012,.009),'gunmetal',.0004)
+            pin((.024,-.007,.004),.0035)
         elif i==4:
-            tube((0,0,-.08),.024,.26)
-            tube((0,0,-.52),.012,.68,bore=.006)
-            tube((0,0,-.87),.023,.06,bore=.012)
-            box((0,-.032,-.14),(.055,.047,.42),'polymer'); stock()
-            box((0,.039,.18),(.052,.03,.15),'polymer')
+            tube((0,0,-.075),.022,.24,'gunmetal',sides=20)
+            chassis=profile([(.039,-.014),(-.19,-.014),(-.23,-.025),(-.45,-.027),(-.47,-.04),
+                             (-.446,-.056),(-.17,-.052),(-.145,-.062),(-.084,-.055),(-.064,-.029),(.034,-.031)],
+                            [.049,.048,.043,.035,.031,.032,.043,.043,.041,.039,.047],'fde',0)
+            for z in [-.24,-.29,-.34,-.39]: cut(chassis,box((0,-.04,z),(.08,.012,.025),'dark',.002))
+            rounded(chassis,.002)
+            tactical_stock()
+            profile([(.105,.036),(.234,.031),(.25,.02),(.24,.004),(.119,.01)],.047,'charcoal',.003)
+            barrel=tube((0,0,-.522),.012,.696,'gunmetal',.0055,sides=20)
+            for j in range(8):
+                a=j*math.tau/8
+                cut(barrel,tube((math.cos(a)*.013,math.sin(a)*.013,-.53),.003,.48,'dark',sides=8))
+            muzzle_brake(-.9,.02,.06,.007)
+            rail(-.09,.2,.028)
             for z in [-.04,-.21]:
-                box((0,.046,z),(.03,.055,.022))
-                tube((0,.08,z),.023,.022,'edge',.021)
-            tube((0,.08,-.135),.021,.29,bore=.018,sides=20)
-            for z in [.035,-.295]: tube((0,.08,z),.03,.055,bore=.025,sides=20)
-            tube((.024,.08,-.13),.012,.024,axis=(1,0,0))
-            for x in [-.031,.031]:
-                box((x,-.057,-.37),(.009,.011,.22))
-                tube((x,-.057,-.48),.009,.018,'edge',axis=(1,0,0))
+                box((0,.048,z),(.031,.028,.023),'gunmetal',.001)
+                tube((0,.08,z),.024,.024,'gunmetal',.0195,sides=20)
+                for x in [-.025,.025]: pin((x,.08,z),.0025)
+            tube((0,.08,-.135),.02,.29,'gunmetal',.0175,sides=24)
+            for z in [.024,-.25]:
+                bpy.ops.mesh.primitive_cone_add(vertices=24,radius1=.021 if z>0 else .029,radius2=.029 if z>0 else .021,depth=.065,location=xyz((0,.08,z)))
+                o=bpy.context.object; o.rotation_euler.x=math.pi/2; finish(o,'gunmetal',smooth=True)
+            for z in [.048,-.308]: tube((0,.08,z),.029,.03,'gunmetal',.025,sides=24)
+            for p,axis in [((0,.108,-.13),(0,1,0)),((.028,.08,-.13),(1,0,0))]:
+                tube(p,.012,.024,'gunmetal',axis=axis,sides=16)
+                for j in range(12):
+                    a=j*math.tau/12
+                    if axis[0]: rod((.033,.08+math.cos(a)*.012,-.13+math.sin(a)*.012),(.04,.08+math.cos(a)*.012,-.13+math.sin(a)*.012),.0007,'gunedge',4)
+            for x in [-.026,.026]:
+                rod((x,-.055,-.39),(x*1.7,-.073,-.57),.004,'gunmetal')
+                tube((x*1.7,-.073,-.57),.007,.024,'gloveleather',axis=(0,0,1),sides=10)
         else:
-            box((0,0,-.05),(.055,.058,.17)); stock(True)
-            tube((0,0,-.32),.037,.22,bore=.028,sides=20)
-            tube((0,0,-.418),.04,.024,'edge',.028,sides=20)
-            for x in [-.024,.024]: box((x,.085,-.26),(.006,.16,.008))
-            for j in range(6): box((0,.025+j*.025,-.26),(.048,.004,.008),'edge')
-        if round_no>=1:
-            # İkinci geçiş: ejection açıklığı koyu yuva ve ince çerçeveyle okunur.
-            if i!=0:
-                box((.024,.012,-.075),(.002,.019,.047),'dark',.0005)
-                box((.026,.024,-.075),(.004,.004,.052),'edge',.0005)
-            for z in [-.015,.025]: bolt((.018,-.014,z))
-            box((.019,-.025,-.01),(.005,.006,.024),'edge')
-        if round_no>=2:
-            for y in [-.06,-.049,-.038,-.027]:
-                for x in [-.0165,.0165]: box((x,y,.013),(.002,.003,.028),'rubber',.0005)
-            bolt((-.018,-.065,.019))
+            profile([(.037,.028),(-.103,.028),(-.12,.005),(-.104,-.025),(-.018,-.028),(.035,-.017)],.052,'gunmetal',.002)
+            tactical_stock(True)
+            tube((0,0,-.326),.035,.208,'gunmetal',.027,sides=24)
+            tube((0,0,-.423),.038,.014,'gunedge',.027,sides=24)
+            profile([(-.272,-.033),(-.307,-.033),(-.312,-.112),(-.295,-.124),(-.271,-.108)],.032,'fde',.004)
+            for y in [-.055,-.071,-.087,-.103]: box((0,y,-.295),(.034,.004,.025),'charcoal',.001)
+            for x in [-.015,.015]: rod((x,.032,-.254),(x,.098,-.254),.0018,'gunmetal',6)
+            for j in range(4): box((0,.041+j*.016,-.254),(.032,.0025,.003),'gunedge',.0004)
+            tube((0,.038,-.25),.006,.039,'gunmetal',axis=(1,0,0),sides=10)
         join_node(root,'body')
         if i==0:
-            box((0,.018,-.07),(.031,.034,.205))
-            # Üstteki boşaltma penceresi.
-            box((0,.0355,-.068),(.019,.001,.037),'dark',.0003)
-            for x in [-.016,.016]:
-                for j in range(7): box((x,.02,-.015+j*.006),(.0015,.025,.002),'edge',.0003)
-            box((0,.038,-.157),(.004,.008,.005))
-            for x in [-.01,.01]: box((x,.038,.016),(.006,.008,.008))
+            slide=profile([(.026,.005),(.026,.024),(.011,.03),(-.159,.03),(-.179,.023),
+                           (-.181,.006),(-.168,.002),(.012,.002)],
+                          [.027,.025,.019,.019,.025,.027,.027,.027],bevel=0)
+            cut(slide,box((.008,.024,-.076),(.027,.024,.039),'dark',.0015))
+            for x in [-.014,.014]:
+                for j in range(7): cut(slide,box((x,.017,.011-j*.005),(.003,.019,.002),'dark',0))
+            rounded(slide,.0008,3)
+            box((0,.023,-.074),(.018,.008,.033),'gunedge',.001)
+            box((0,.036,-.158),(.004,.012,.005),'gunmetal',.0007)
+            for x in [-.009,.009]: box((x,.035,.016),(.005,.014,.008),'gunmetal',.0007)
+            tube((0,-.003,.028),.004,.007,'gunedge',sides=10)
         elif i==2:
-            tube((0,-.033,-.34),.028,.18,'wood',.013,sides=16)
-            for j in range(11): tube((0,-.033,-.42+j*.016),.029,.004,'polymer',.027)
+            pump=profile([(-.239,-.026),(-.26,-.013),(-.385,-.013),(-.42,-.024),
+                          (-.412,-.05),(-.39,-.06),(-.26,-.057),(-.24,-.047)],
+                         .048,'walnut',.005)
+            cut(pump,tube((0,-.033,-.33),.013,.22,'dark',sides=16))
+            for j in range(10):
+                for x in [-.024,.024]: cut(pump,box((x,-.035,-.397+j*.014),(.009,.035,.004),'dark',.0006))
+            rounded(pump,.0005,2)
+            for x in [-.018,.018]: rod((x,-.026,-.2),(x,-.026,-.3),.003,'gunedge')
         elif i==4:
-            tube((0,0,-.06),.018,.13,'edge')
-            rod((.012,0,-.008),(.061,-.025,-.008),.005)
-            ellipsoid((.063,-.026,-.008),(.024,.024,.024),'polymer',10,6)
+            tube((0,0,-.06),.017,.13,'gunedge',sides=16)
+            rod((.014,0,-.008),(.052,-.029,-.008),.0045,'gunedge')
+            ellipsoid((.057,-.034,-.008),(.026,.028,.026),'charcoal',16,10)
+            for j in range(10):
+                a=j*math.tau/10
+                rod((.057+math.cos(a)*.012,-.043,-.008+math.sin(a)*.012),(.057+math.cos(a)*.012,-.027,-.008+math.sin(a)*.012),.0008,'gunedge',4)
         else:
-            box((.027,.016,-.03),(.008,.009,.037),'edge')
+            tube((.026,.013,-.032),.0035,.025,'gunedge',axis=(1,0,0),sides=10)
+            box((.041,.013,-.032),(.007,.011,.018),'charcoal',.001)
         join_node(root,'action')
         if i==0:
-            box((0,-.043,.012),(.024,.08,.031),rx=-.22)
-            box((0,-.087,.021),(.037,.009,.046),'polymer')
-        elif i==1:
-            for j in range(6):
-                box((0,-.045-j*.023,-.117-j*j*.0013),(.031,.03,.067),rx=j*.075)
-            if round_no>=1:
-                for x in [-.016,.016]:
-                    for j in range(5): box((x,-.09-j*.016,-.125-j*.004),(.002,.007,.047),'edge',.0005)
+            profile([(-.012,-.02),(.012,-.021),(.038,-.086),(.01,-.089)],.022,'gunmetal',.001)
+            profile([(.008,-.086),(.039,-.085),(.04,-.09),(.011,-.093)],.029,'charcoal',.001)
+        elif i in [1,3]: curved_magazine(i==3)
         elif i==2:
-            tube((0,-.033,-.35),.012,.48)
-            tube((0,-.033,-.59),.013,.025,'edge')
-        elif i==3:
-            box((0,-.105,-.115),(.028,.17,.038))
-            for j in range(8): box((0,-.06-j*.017,-.135),(.023,.004,.003),'edge',.0005)
+            tube((0,-.033,-.353),.0115,.48,'gunmetal',sides=16)
+            tube((0,-.033,-.591),.0125,.022,'gunedge',sides=16)
         elif i==4:
-            box((0,-.067,-.1),(.035,.065,.065))
+            profile([(-.074,-.039),(-.137,-.039),(-.138,-.1),(-.126,-.108),(-.073,-.103)],.033,'gunmetal',.002)
+            for x in [-.017,.017]:
+                for z in [-.09,-.12]: box((x,-.075,z),(.002,.042,.003),'charcoal',.0005)
         else:
-            tube((0,-.045,-.16),.079,.14,sides=24)
+            drum=tube((0,-.052,-.163),.079,.135,'gunmetal',sides=36)
             for j in range(6):
-                a=j*math.pi/3
-                tube((math.sin(a)*.054,-.045+math.cos(a)*.054,-.232),.024,.008,'edge',.019)
+                a=j*math.tau/6; x,y=math.sin(a)*.052,-.052+math.cos(a)*.052
+                cut(drum,tube((x,y,-.163),.021,.16,'dark',sides=16))
+                for z in [-.232,-.094]: tube((x,y,z),.023,.004,'gunedge',.021,sides=16)
+            rounded(drum,.0008,2)
+            tube((0,-.052,-.163),.014,.145,'gunmetal',.006,sides=12)
+            for z in [-.235,-.09]: tube((0,-.052,z),.012,.003,'gunedge',.005,sides=12)
         join_node(root,'magazine')
         if i in [1,3]: lens(root,-.072,.09,.034,.036)
         if i==4: lens(root,[.063,-.323],.08,.048,.048)
@@ -391,71 +609,124 @@ def guns(round_no):
     return roots
 
 
+def glove_segment(a,b,r1,r2):
+    a,b=Vector(a),Vector(b)
+    bpy.ops.mesh.primitive_cone_add(vertices=12,radius1=r1,radius2=r2,depth=(b-a).length,location=xyz((a+b)/2))
+    o=bpy.context.object; o.rotation_mode='QUATERNION'; o.rotation_quaternion=Vector((0,0,1)).rotation_difference(xyz(b-a).normalized())
+    finish(o,'glovefabric',smooth=True)
+    ellipsoid(a,(r1*2,r1*2,r1*2),'glovefabric',12,8)
+    ellipsoid(b,(r2*2,r2*2,r2*2),'glovefabric',12,8)
+
+
+def glove_fuse(budget):
+    global PARTS
+    select(PARTS); bpy.ops.object.join(); o=bpy.context.object
+    bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
+    remesh=o.modifiers.new('Continuous glove surface','REMESH'); remesh.mode='VOXEL'
+    remesh.voxel_size=.00135; remesh.use_smooth_shade=True
+    bpy.ops.object.modifier_apply(modifier=remesh.name)
+    # Remove isolated sub-voxel scraps left by the cloth fold union.
+    bm=bmesh.new(); bm.from_mesh(o.data); unseen=set(bm.verts); components=[]
+    while unseen:
+        pending=[unseen.pop()]; component=set(pending)
+        while pending:
+            for edge in pending.pop().link_edges:
+                for v in edge.verts:
+                    if v in unseen: unseen.remove(v); component.add(v); pending.append(v)
+        components.append(component)
+    keep=max(components,key=len)
+    assert len(keep)>.99*len(bm.verts),('Detached glove anatomy',len(keep),len(bm.verts))
+    bmesh.ops.delete(bm,geom=[v for v in bm.verts if v not in keep],context='VERTS')
+    bm.to_mesh(o.data); bm.free()
+    smooth=o.modifiers.new('Anatomical blend','SMOOTH'); smooth.factor=.65; smooth.iterations=3
+    bpy.ops.object.modifier_apply(modifier=smooth.name)
+    dec=o.modifiers.new('Glove game topology','DECIMATE'); dec.ratio=min(1,budget/max(1,triangles(o)))
+    bpy.ops.object.modifier_apply(modifier=dec.name)
+    o.data.materials.clear(); o.data.materials.append(MATS['glovefabric'])
+    for p in o.data.polygons: p.material_index=0; p.use_smooth=True
+    PARTS=[o]
+    return o
+
+
 def hands(round_no):
-    roots=[]
+    gun_surfaces(); roots=[]
     for support in [False,True]:
         root=empty('gloveSupport' if support else 'gloveGrip'); roots.append(root)
-        # El sırtı ve avuç farklı malzeme; markolatın çevresinde boşluk kalır.
-        ellipsoid((.024,-.047,.012),(.031,.078,.053),'cloth')
-        ellipsoid((.012,-.048,.02),(.018,.068,.041),'rubber')
-        for j in range(1,4):
-            y=-.025-j*.017
-            for p,s in [((.022,y,-.014),(.022,.015,.03)),
-                        ((.01,y,-.032),(.026,.014,.018)),
-                        ((-.008,y,-.025),(.018,.013,.023))]:
-                ellipsoid(p,s,'cloth',12,6)
-            if round_no>=1:
-                ellipsoid((.029,y,-.005),(.014,.012,.017),'polymer',10,6)
-                tube((.01,y,-.034),.006,.002,'rubber',axis=(1,0,0),sides=8)
-        # Hüvelykujj keresztezi a markolat hátsó részét.
-        rod((.018,-.018,.033),(-.018,-.028,.023),.011,'cloth',12)
-        ellipsoid((-.019,-.039,.014),(.02,.033,.025),'cloth')
-        if round_no>=1:
-            ellipsoid((.038,-.045,.016),(.009,.045,.037),'polymer')
-        if round_no>=2:
-            fuse_glove()
-            ellipsoid((.038,-.045,.016),(.01,.047,.037),'polymer')
-            for j in range(1,4):
-                ellipsoid((.029,-.025-j*.017,-.005),(.014,.012,.017),'polymer',10,6)
-            # Varrás a kézhát peremén, csomók nélkül.
-            for j in range(8):
-                y=-.031-j*.005
-                rod((.033,y,.03),(.0335,y-.0018,.031),.00065,'stitch',4)
-        palm=join_node(root,'palm')
-        # A mutatóujj saját csuklóponttal mozog a ravaszhoz.
-        for p,s in [((.023,-.025,-.019),(.018,.016,.038)),
-                    ((.012,-.025,-.043),(.027,.014,.018)),
-                    ((-.004,-.026,-.046),(.019,.013,.019))]:
-            ellipsoid(p,s,'cloth',12,6)
-        if round_no>=2: fuse_glove(480)
-        ellipsoid((.031,-.025,-.008),(.012,.016,.016),'polymer',10,6)
-        finger=join_node(root,'finger',(.025,-.025,0))
-        if round_no>=2:
-            a,b=Vector((.026,-.084,.045)),Vector((.026,-.235,.27))
-            tube((a+b)/2,.032,(b-a).length,'cloth',.026,axis=b-a,sides=16)
-            for t in [.23,.5,.78]:
-                tube(a.lerp(b,t),.033,.006,'cloth',.031,axis=b-a,sides=16)
+        if not support:
+            ellipsoid((.025,-.052,.019),(.027,.076,.048),'glovefabric',20,12)
+            ellipsoid((.016,-.072,.027),(.025,.036,.035),'glovefabric',16,10)
+            ellipsoid((.005,-.019,.025),(.032,.019,.026),'glovefabric',16,10)
+            paths=[]
+            for j in range(3):
+                y=-.042-j*.017; z=-.012+j*.005
+                paths.append([(.029,y,.003),(.025,y-.003,z-.01),(.005,y-.004,z-.02),(-.016+j*.003,y-.004,z-.009)])
+            thumb=[(.018,-.018,.032),(-.003,-.021,.034),(-.021,-.03,.017),(-.019,-.038,-.004)]
+            index=[(.025,-.025,0),(.025,-.026,-.023),(.019,-.031,-.041),(.006,-.038,-.052)]
+            wrist=(.025,-.096,.045); elbow=(.037,-.224,.224)
         else:
-            sleeve=ellipsoid((.026,-.14,.12),(.059,.065,.28),'cloth')
-            if round_no>=1: sleeve.rotation_euler.x=.65
-        box((.025,-.093,.049),(.056,.025,.049),'rubber',.008)
-        box((.026,-.093,.075),(.032,.017,.009),'polymer',.003)
-        for j in range(5): box((.026,-.105-j*.012,.067+j*.02),(.042,.004,.008),'cloth',.001)
-        fore=join_node(root,'forearm')
-        if support:
-            # Destek elinin yerel şekli sol el; oyun konumlandırması dışarıdadır.
-            for o in [palm,finger,fore]:
-                world=o.matrix_world.copy()
-                target=world.copy(); target.translation.x=-target.translation.x
-                for v in o.data.vertices:
-                    p=world@v.co; p.x=-p.x
-                    v.co=target.inverted()@p
-                o.matrix_world=target
-                select([o]); bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
-                bpy.ops.mesh.normals_make_consistent(inside=False); bpy.ops.object.mode_set(mode='OBJECT')
-            finger.location.x=-.025
-            finger['gamePivot']=[-.025,-.025,0]
+            # The game places this root at (-.025,-.018,-.34), under a 5 cm handguard.
+            ellipsoid((.025,-.022,.005),(.06,.027,.07),'glovefabric',20,12)
+            ellipsoid((.055,-.012,.016),(.027,.036,.045),'glovefabric',16,10)
+            paths=[]
+            for j in range(3):
+                z=.02-j*.019
+                paths.append([(.005,-.02,z),(-.009,-.009,z-.002),(-.008,.011,z-.003),(.005,.022,z-.003)])
+            thumb=[(.051,-.015,.035),(.06,.002,.028),(.055,.022,.014),(.043,.027,.007)]
+            index=[(.007,-.019,-.036),(-.01,-.008,-.04),(-.009,.011,-.043),(.006,.022,-.043)]
+            wrist=(.028,-.035,.047); elbow=(.008,-.148,.238)
+        for j,path in enumerate(paths):
+            for k in range(3): glove_segment(path[k],path[k+1],.0082-j*.0006-k*.00055,.0076-j*.0006-k*.00055)
+        for k in range(3): glove_segment(thumb[k],thumb[k+1],.010-k*.0013,.009-k*.0013)
+        glove_segment(wrist,tuple(Vector(wrist).lerp(Vector(elbow),.13)),.022,.023)
+        glove_fuse(2150)
+        if not support:
+            profile([(.027,-.03),(.038,-.043),(.035,-.067),(.02,-.077),(.003,-.063),(.002,-.04)],
+                    .006,'gloveleather',.002,.038)
+            for j in range(3):
+                ellipsoid((.037,-.043-j*.017,-.003+j*.005),(.009,.013,.015),'charcoal',12,6)
+            sweep([(.037,-.026,.028),(.04,-.049,.037),(.036,-.079,.036)],.0011,'gloveleather')
+            for j in range(8):
+                y=-.03-j*.006
+                rod((.039,y,.033),(.039,y-.002,.034),.00045,'seam',4)
+        else:
+            ellipsoid((.024,-.035,.004),(.04,.008,.041),'gloveleather',16,8)
+            for j in range(3): ellipsoid((-.014,-.001,.019-j*.019),(.009,.013,.015),'charcoal',12,6)
+            sweep([(.005,-.033,.036),(.033,-.039,.026),(.049,-.027,.007)],.001,'seam')
+        join_node(root,'palm')
+        for k in range(3): glove_segment(index[k],index[k+1],.0075-k*.0008,.0068-k*.0008)
+        glove_fuse(480)
+        if not support: ellipsoid((.03,-.025,-.008),(.009,.012,.016),'gloveleather',12,6)
+        join_node(root,'finger',(-.025,-.025,0) if support else (.025,-.025,0))
+        # Solid overlapping sleeve/cuff: the animation node boundary is inside the cuff.
+        folded_sleeve(wrist,elbow)
+        axis=Vector(elbow)-Vector(wrist)
+        tube(Vector(wrist).lerp(Vector(elbow),.04),.027,.028,'gloveleather',.022,axis=axis,sides=20)
+        p=Vector(wrist).lerp(Vector(elbow),.06)
+        box((p.x+.024,p.y,p.z),(.006,.021,.026),'charcoal',.002)
+        join_node(root,'forearm')
     return roots
+
+def folded_sleeve(wrist,elbow):
+    a,b=xyz(wrist),xyz(elbow); axis=(b-a).normalized()
+    u=axis.cross(Vector((0,0,1))).normalized(); v=axis.cross(u)
+    verts=[]; faces=[]; rings=25; sides=20
+    for k in range(rings):
+        t=k/(rings-1)
+        for j in range(sides):
+            angle=j*math.tau/sides
+            fold=.0024*math.sin(t*math.tau*6+.7*math.sin(angle*2))*math.sin(math.pi*t)
+            radius=.024+.011*t+fold
+            verts.append(a.lerp(b,t)+(u*math.cos(angle)+v*math.sin(angle))*radius)
+    faces=[tuple(reversed(range(sides))),tuple(range(len(verts)-sides,len(verts)))]
+    for k in range(rings-1):
+        for j in range(sides):
+            p=k*sides+j; q=k*sides+(j+1)%sides
+            faces.append((p,q,q+sides,p+sides))
+    mesh=bpy.data.meshes.new('Solid folded sleeve'); mesh.from_pydata(verts,[],faces); mesh.update()
+    o=bpy.data.objects.new('Sleeve',mesh); bpy.context.collection.objects.link(o); finish(o,'sleeve',smooth=True)
+    select([o]); bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.normals_make_consistent(inside=False); bpy.ops.object.mode_set(mode='OBJECT')
+    for face in o.data.polygons[:2]: face.use_smooth=False
 
 
 def panel(p,s,mat='armor'):
@@ -599,13 +870,25 @@ def device():
 
 
 def bake_atlas(category, meshes, resolution):
+    if category in ['guns','hands']:
+        for o in meshes:
+            select([o]); mod=o.modifiers.new('Stable bake triangles','TRIANGULATE'); mod.keep_custom_normals=True
+            bpy.ops.object.modifier_apply(modifier=mod.name)
     # Tek bir kopyada UV açılır; döngü sırası korunarak özgün düğümlere geri yazılır.
-    copies=[]
+    copies=[]; positions=[]
     parents=list(dict.fromkeys(o.parent for o in meshes))
+    spans={}
+    if category=='guns':
+        for root in parents:
+            points=[o.matrix_world@Vector(p) for o in meshes if o.parent==root for p in o.bound_box]
+            spans[root]=max(max(p[k] for p in points)-min(p[k] for p in points) for k in range(3))
     for o in meshes:
         c=o.copy(); c.data=o.data.copy(); c.parent=None; c.matrix_world=o.matrix_world.copy()
         # Farklı varlıklar aynı kökende durur; bake ışınlarının diğerine çarpmasını önle.
-        c.location.x+=parents.index(o.parent)*10
+        offset=Vector((parents.index(o.parent)*10,0,0))
+        positions.extend(o.matrix_world@v.co+offset for v in o.data.vertices)
+        if category=='guns': c.scale*=.75/spans[o.parent]
+        c.location+=offset
         bpy.context.collection.objects.link(c); copies.append(c)
     select(copies); bpy.ops.object.join(); low=bpy.context.object; low.name='atlas_low'
     select([low]); bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
@@ -619,6 +902,10 @@ def bake_atlas(category, meshes, resolution):
         for j,v in enumerate(layer.data): v.uv=uv[offset+j].uv
         offset+=len(layer.data)
     assert offset==len(uv)
+    # Equal atlas space per weapon; restore physical size before material/normal baking.
+    assert len(positions)==len(low.data.vertices)
+    for vertex,p in zip(low.data.vertices,positions): vertex.co=p
+    low.data.update()
     high=low.copy(); high.data=low.data.copy(); bpy.context.collection.objects.link(high)
     high.name='atlas_high'
     select([high])
@@ -659,7 +946,10 @@ def bake_atlas(category, meshes, resolution):
                     ao.inputs['Distance'].default_value=.035 if category!='enemies' else .25
                     combine=n.new('ShaderNodeCombineColor'); combine.mode='RGB'
                     l.new(ao.outputs['AO'],combine.inputs[0])
-                    combine.inputs[1].default_value=m['rough']; combine.inputs[2].default_value=m['metal']
+                    rough=m.node_tree.nodes.get('Principled BSDF').inputs['Roughness']
+                    if rough.is_linked: l.new(rough.links[0].from_socket,combine.inputs[1])
+                    else: combine.inputs[1].default_value=m['rough']
+                    combine.inputs[2].default_value=m['metal']
                     l.new(combine.outputs[0],emit.inputs[0])
                 else:
                     p=n.get('Principled BSDF')
@@ -668,7 +958,9 @@ def bake_atlas(category, meshes, resolution):
         for m in originals:
             for node in m.node_tree.nodes:
                 if node.type=='TEX_IMAGE' and node.image==im: m.node_tree.nodes.active=node
-        select([low,high]); bpy.context.view_layer.objects.active=low
+        direct_normal=category in ['guns','hands'] and channel=='normal'
+        scene.render.bake.use_selected_to_active=not direct_normal
+        select([low] if direct_normal else [low,high]); bpy.context.view_layer.objects.active=low
         print('BAKE',category,channel,flush=True)
         try:
             bpy.ops.object.bake(type={'base':'DIFFUSE','normal':'NORMAL','orm':'EMIT','emissive':'EMIT'}[channel],
@@ -733,48 +1025,114 @@ def export(category, roots):
     print('EXPORTED',path.stat().st_size,category,flush=True)
 
 
+def game_budget(roots, limit):
+    for root in roots:
+        meshes=[o for o in root.children if o.type=='MESH' and not o.name.endswith('/lens')]
+        count=sum(triangles(o) for o in root.children if o.type=='MESH')
+        if count>limit:
+            ratio=(limit-100)/count
+            for o in meshes:
+                select([o]); mod=o.modifiers.new('Silhouette preserving reduction','DECIMATE')
+                mod.ratio=ratio; mod.use_collapse_triangulate=True
+                bpy.ops.object.modifier_apply(modifier=mod.name)
+        assert sum(triangles(o) for o in root.children if o.type=='MESH')<=limit,root.name
+        if root.name.startswith('gun'):
+            # Lock the muzzle plane after reduction.
+            vertices=[v for o in meshes for v in o.data.vertices]
+            tip=max(v.co.y for v in vertices)
+            for v in vertices:
+                if abs(v.co.y-tip)<1e-5: v.co.y=-MUZZLES[int(root.name[3:])]
+            for o in meshes: o.data.update()
+
+
 def preview(category,roots,round_no):
-    scene=bpy.context.scene; scene.render.engine='CYCLES'; scene.cycles.samples=12
+    scene=bpy.context.scene; device(); scene.cycles.samples=8 if ARGS.quality=='preview' else 16
     scene.cycles.use_denoising=True
-    scene.render.resolution_x=512; scene.render.resolution_y=512; scene.render.resolution_percentage=100
-    scene.render.image_settings.file_format='PNG'
-    scene.world.color=(.22,.22,.22)
+    scene.render.resolution_x=1600; scene.render.resolution_y=1000; scene.render.resolution_percentage=100
+    scene.render.image_settings.file_format='PNG'; scene.world.color=(.12,.12,.12)
     scene.view_settings.view_transform='AgX'
     bpy.ops.object.camera_add(); cam=bpy.context.object; scene.camera=cam
     lights=[]
-    for p,power,size in [((3,4,5),700,4),((-3,1,2),500,3),((1,-4,3),900,3)]:
-        bpy.ops.object.light_add(type='AREA',location=p); light=bpy.context.object
-        light.data.energy=power; light.data.shape='DISK'; light.data.size=size; lights.append(light)
+    for direction,power in [((2,1,2),200),((-2,0,1),140),((0,-2,1.5),260)]:
+        bpy.ops.object.light_add(type='AREA'); light=bpy.context.object
+        light['direction']=direction; light['power']=power; lights.append(light)
+    hand_roots=[]
+    if category=='guns':
+        # Assembly previews use the same meshes and transforms as the exported hand nodes.
+        hand_roots=hands(round_no); game_budget(hand_roots,4900)
+        for root in hand_roots:
+            for c in root.children: c.hide_render=True
+    all_roots=roots+hand_roots
+    folder=TEMP/'v2'/('round'+str(round_no))/category; folder.mkdir(parents=True,exist_ok=True)
     for root in roots:
-        for r in roots:
+        for r in all_roots:
             for c in r.children: c.hide_render=r!=root
+        bpy.context.view_layer.update()
         pts=[o.matrix_world@Vector(v) for o in root.children if o.type=='MESH' for v in o.bound_box]
         lo=Vector(tuple(min(p[k] for p in pts) for k in range(3)))
         hi=Vector(tuple(max(p[k] for p in pts) for k in range(3)))
         center=(lo+hi)/2; span=max(hi-lo)
-        for view,direction in [('quarter',(1.2,1.6,.85)),('side',(1,0,.12)),('firstperson',(.12,-1,.22))]:
-            if category=='enemies' and view=='quarter': direction=(1.2,-1.6,.85)
-            cam.data.type='ORTHO'; cam.data.ortho_scale=span*1.28
-            if view=='firstperson': cam.data.type='PERSP'; cam.data.lens=45
+        for light in lights:
+            light.location=center+Vector(light['direction']).normalized()*max(span*2,1)
+            light.data.energy=light['power']*max(span,.35)**2
+            light.data.size=max(span*.9,.35)
+            light.rotation_euler=(center-light.location).to_track_quat('-Z','Y').to_euler()
+        views=[('side',(1,0,.035)),('quarter',(1,.8,.5)),('firstperson',(.12,-1,.22))]
+        if category=='guns' and root.name in ['gun0','gun1','gun2']:
+            views += [('gripfit',(1,.7,.45))]
+        if category=='guns' and root.name=='gun1': views += [('supportfit',(1,.7,.45))]
+        if category=='guns' and root.name=='gun5': views += [('chambersFront',(0,1,0)),('chambersBack',(0,-1,0))]
+        for view,direction in views:
+            for r in hand_roots:
+                for c in r.children: c.hide_render=True
+            cam.data.type='ORTHO'; cam.data.ortho_scale=span*1.13
             cam.location=center+Vector(direction).normalized()*max(span*2,1)
             cam.rotation_euler=(center-cam.location).to_track_quat('-Z','Y').to_euler()
-            if category=='guns' and view=='firstperson':
-                y=.08 if root.name=='gun4' else .09 if root.name in ['gun1','gun3'] else .045
-                cam.location=xyz((.045,y+.025,.48))
-                cam.rotation_euler=(xyz((0,y,-.35))-cam.location).to_track_quat('-Z','Y').to_euler()
-            for light in lights:
-                direction=light.location.normalized(); light.location=center+direction*max(span*3,1)
-                light.data.energy=140*max(span, .3)**2
-                light.data.size=max(span*2,.5)
-                light.rotation_euler=(center-light.location).to_track_quat('-Z','Y').to_euler()
-            path=TEMP/('round'+str(round_no))/category/(root.name+'_'+view+'.png')
-            path.parent.mkdir(parents=True,exist_ok=True); scene.render.filepath=str(path)
+            local=[cam.rotation_euler.to_quaternion().inverted()@(p-center) for p in pts]
+            width=max(p.x for p in local)-min(p.x for p in local)
+            height=max(p.y for p in local)-min(p.y for p in local)
+            cam.data.ortho_scale=max(width,height*1.6)*1.1
+            if category=='guns' and view in ['firstperson','gripfit','supportfit']:
+                for r in hand_roots:
+                    support=r.name=='gloveSupport'
+                    r.location=xyz((-.025,-.018,-.34 if root.name!='gun3' else -.225)) if support else Vector((0,0,0))
+                    for c in r.children: c.hide_render=support and root.name=='gun0'
+                if view=='firstperson':
+                    cam.data.type='PERSP'; cam.data.lens=28
+                    cam.location=xyz((-.22,.22,.4))
+                    cam.rotation_euler=xyz((0,0,-1)).to_track_quat('-Z','Y').to_euler()
+                    scene.render.resolution_x=3200; scene.render.resolution_y=2000
+                else:
+                    center_fit=xyz((0,-.04,-.34 if view=='supportfit' else -.02)); cam.data.ortho_scale=.35
+                    cam.location=center_fit+Vector(direction).normalized()
+                    cam.rotation_euler=(center_fit-cam.location).to_track_quat('-Z','Y').to_euler()
+            if view.startswith('chambers'):
+                for c in root.children: c.hide_render=c.name.split('/')[-1].split('.')[0]!='magazine'
+                focus=xyz((0,-.052,-.163)); cam.data.ortho_scale=.29
+                cam.location=focus+Vector(direction)
+                cam.rotation_euler=(focus-cam.location).to_track_quat('-Z','Y').to_euler()
+            bpy.context.view_layer.update()
+            if category=='guns' and view in ['side','quarter','firstperson']:
+                projected=[world_to_camera_view(scene,cam,p) for p in pts]
+                extent=[max(0,min(1,max(p[k] for p in projected)))-max(0,min(1,min(p[k] for p in projected))) for k in [0,1]]
+                pixels=max(extent[0]*scene.render.resolution_x,extent[1]*scene.render.resolution_y)
+                if pixels<820:
+                    ratio=820/max(1,pixels)
+                    scene.render.resolution_x=math.ceil(scene.render.resolution_x*ratio)
+                    scene.render.resolution_y=math.ceil(scene.render.resolution_y*ratio)
+                pixels=max(extent[0]*scene.render.resolution_x,extent[1]*scene.render.resolution_y)
+                assert pixels>=800,(root.name,view,pixels)
+                print('FRAMING',root.name,view,round(pixels),flush=True)
+            path=folder/(root.name+'_'+view+'.png'); scene.render.filepath=str(path)
             bpy.ops.render.render(write_still=True)
+            scene.render.resolution_x=1600; scene.render.resolution_y=1000
         print('PREVIEW',root.name,flush=True)
     for root in roots:
         for c in root.children: c.hide_render=False
+    for r in hand_roots:
+        for c in list(r.children): bpy.data.objects.remove(c,do_unlink=True)
+        bpy.data.objects.remove(r,do_unlink=True)
     for o in [cam]+lights: bpy.data.objects.remove(o,do_unlink=True)
-
 
 def verify():
     """Gerçek GLB accessor verisi ve yeniden içe aktarılan mesh birlikte denetlenir."""
@@ -823,6 +1181,7 @@ def verify():
                 assert {'body','action','magazine'}<=child.keys(),(name,child.keys())
                 assert all(child[k].location.length<1e-5 for k in ['body','action','magazine'])
                 i=int(name[-1]); assert abs(min(p.z for p in game)-MUZZLES[i])<=.01,(name,min(p.z for p in game))
+                if i==0: assert abs(max(p.y for p in game)-.042)<1e-5,(name,'iron sight height')
                 assert .02<dims[0]<.2 and .08<dims[1]<.4 and .19<dims[2]<1.4,(name,dims)
                 if i in [1,3,4]:
                     assert 'lens' in child
@@ -832,6 +1191,8 @@ def verify():
                     for k in range(2): assert min(u.uv[k] for u in uv)<.001 and max(u.uv[k] for u in uv)>.999
             elif category=='hands':
                 assert {'palm','finger','forearm'}<=child.keys()
+                pivot=(-.025,-.025,0) if name=='gloveSupport' else (.025,-.025,0)
+                assert (child['finger'].location-xyz(pivot)).length<1e-5,(name,'finger pivot')
                 assert .04<dims[0]<.14 and .1<dims[1]<.35 and .15<dims[2]<.5,(name,dims)
             elif name in ENEMIES[:4]:
                 assert {'body','legL','legR','arm'}<=child.keys()
@@ -866,6 +1227,7 @@ def main():
         bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
         MATS.clear(); palette()
         roots=builder() if category=='enemies' else builder(ARGS.round)
+        if category in ['guns','hands']: game_budget(roots,6900 if category=='guns' else 4900)
         bpy.context.view_layer.update()
         meshes=[c for root in roots for c in root.children if c.type=='MESH' and not c.name.endswith('/lens')]
         print('TRIANGLES',category,{r.name:sum(triangles(c) for c in r.children if c.type=='MESH') for r in roots},flush=True)
