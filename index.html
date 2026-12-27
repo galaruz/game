@@ -1115,7 +1115,7 @@ function readableModel(material, gun = false) {
     shader.fragmentShader = 'uniform float modelDay;\n' + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
       '#include <emissivemap_fragment>\n totalEmissiveRadiance *= 1.0-modelDay*0.93;' +
-      (gun ? '' : '\n totalEmissiveRadiance += emissive*(0.25+0.3*(1.0-modelDay));'));
+      (gun ? '' : '\n totalEmissiveRadiance += emissive*diffuseColor.rgb*(1.2+3.2*(1.0-modelDay));'));
   };
   material.customProgramCacheKey = () => 'glb-readable-' + gun;
   bindGrade({material}); return material;
@@ -1279,7 +1279,7 @@ function applyEnemyAsset(d) {
   const t = importedEnemies.templates[names[u.type]];
   keepHitVolume(d); d.geometry = t.geometry;
   const oldMaterial = d.material;
-  d.material = readableModel(importedEnemies.material.clone()); d.material.color.setHex(enemyTypes[u.type].color);
+  d.material = readableModel(importedEnemies.material.clone()); d.material.color.setHex(enemyTypes[u.type].color).lerp(effectColor.setHex(0xffffff), 0.75).multiplyScalar(1.5); // boya dokuda; tip rengi yalnız hafif ton
   d.material.emissive.copy(oldMaterial.emissive); oldMaterial.dispose();
   if (d.isSkinnedMesh) setModelPivots(d, t.pivots);
   if (u.type < 3) {
@@ -1653,7 +1653,7 @@ function updateSpecialBoss(d, dt) {
   d.material.emissive.setHex(u.flash > 0 ? 0x885522 : u.exposed ? 0x663010 : 0x152029);
   if (u.type === 8) {
     for (let i = 0; i < 9; i++) {
-      sampleBoss(u.path, u.travel - (i + 1) * 1.35, robotNext, pathTangent);
+      sampleBoss(u.path, u.travel - (i + 1) * 0.98, robotNext, pathTangent);
       pathLook.copy(robotNext).add(pathTangent); effectMatrix.lookAt(pathLook, robotNext, worldUp); effectQ.setFromRotationMatrix(effectMatrix);
       effectScale.setScalar(1 - i * 0.055); effectMatrix.compose(robotNext, effectQ, effectScale); u.segments.setMatrixAt(i, effectMatrix);
       if (i === 4) u.weak.position.copy(robotNext);
@@ -1889,16 +1889,31 @@ function launchOrb(d) {
 // ---------- efekt havuzları ----------
 const particleMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
   vertexShader: `attribute float alpha; varying float opacity; varying vec3 tint; varying vec2 spriteUv;
-    void main() { opacity = alpha; tint = instanceColor;
+    varying float puffSeed;
+    void main() { opacity = alpha; tint = instanceColor; puffSeed = instanceMatrix[3].x * 0.7 + instanceMatrix[3].z;
       spriteUv = uv; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `varying float opacity; varying vec3 tint; varying vec2 spriteUv;
-    void main() { float a = 1.0 - smoothstep(0.12, 0.5, length(spriteUv - 0.5));
-      gl_FragColor = vec4(tint, opacity * a); }`
+  uniforms: {day: atmosphere.day},
+  fragmentShader: `varying float opacity; varying vec3 tint; varying vec2 spriteUv; varying float puffSeed; uniform float day;
+    void main() {
+      vec2 p = spriteUv - 0.5; float a = 1.0 - smoothstep(0.12, 0.5, length(p)); vec3 color = tint;
+      #ifdef PUFF
+        // Kenarı dalgalı, yarı saydam bulut; alev renkli olanlar hariç gece kararır.
+        float edge = sin(p.x * 17.0 + puffSeed) * sin(p.y * 14.0 - puffSeed * 1.7) * 0.09;
+        float hot = step(tint.b * 4.0, tint.r);
+        a = pow(1.0 - smoothstep(0.0, 0.46, length(p) + edge), 1.5) * mix(0.32, 0.8, hot);
+        color *= mix(0.2 + 0.8 * day, 1.6, hot);
+      #endif
+      #ifdef SOLID
+        a = 1.0;
+      #endif
+      gl_FragColor = vec4(color, opacity * a); }`
 });
+const puffMat = particleMat.clone(), solidMat = particleMat.clone(); // clone uniform nesnesini kopyalar; ortak kalsın
+puffMat.uniforms = solidMat.uniforms = particleMat.uniforms; puffMat.defines = {PUFF: ''}; solidMat.defines = {SOLID: ''};
 const effectMatrix = new THREE.Matrix4(), effectQ = new THREE.Quaternion(), effectScale = new THREE.Vector3(), effectColor = new THREE.Color();
-function makePool(cap, geo) {
+function makePool(cap, geo, material = particleMat) {
   const alpha = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1); geo.setAttribute('alpha', alpha);
-  const mesh = new THREE.InstancedMesh(geo, particleMat, cap), slots = [];
+  const mesh = new THREE.InstancedMesh(geo, material, cap), slots = [];
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); mesh.frustumCulled = false; effectMatrix.makeScale(0, 0, 0);
   for (let i = 0; i < cap; i++) {
     mesh.setMatrixAt(i, effectMatrix); mesh.setColorAt(i, effectColor.setHex(0xffffff));
@@ -1906,12 +1921,12 @@ function makePool(cap, geo) {
   }
   scene.add(mesh); return { mesh, slots, alpha, cursor: 0 };
 }
-const shells = makePool(30, new THREE.CylinderGeometry(0.006, 0.006, 0.03, 6));
+const shells = makePool(30, new THREE.CylinderGeometry(0.006, 0.006, 0.03, 6), solidMat);
 const particles = makePool(128, new THREE.PlaneGeometry(0.09, 0.2));
-const smoke = makePool(64, new THREE.PlaneGeometry(0.6, 0.6));
+const smoke = makePool(64, new THREE.PlaneGeometry(0.6, 0.6), puffMat);
 const decals = makePool(64, new THREE.PlaneGeometry(1, 1));
 const oil = makePool(32, new THREE.PlaneGeometry(0.06, 0.09));
-const debris = makePool(32, new THREE.TetrahedronGeometry(0.08));
+const debris = makePool(32, new THREE.TetrahedronGeometry(0.08), solidMat);
 const impactNormal = new THREE.Vector3(), decalUp = new THREE.Vector3(0, 0, 1);
 function markSurface(pos, normal, size = 0.12) {
   const i = decals.cursor; emit(decals, pos, 0x15110e, 1, 0, 24, size);
