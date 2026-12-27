@@ -552,7 +552,7 @@ function updateAtmosphere(dt) {
     addGlow(glowPoint.x, glowPoint.y, glowPoint.z, 0.4 * d.scale.x, 0xff1633);
     const count = d.userData.type === 2 ? 6 : 4;
     for (let i = 0; i < 2; i++) {
-      if (!(i === 0 ? d.userData.red.visible : d.userData.green.visible)) continue;
+      if (!(i === 0 ? d.userData.red : d.userData.green)?.visible) continue; // yeni bosslarda seyir ışığı yok
       const angle = (i + 0.5) * Math.PI * 2 / count;
       glowPoint.set(Math.sin(angle) * 0.48, 0.07, Math.cos(angle) * 0.48).applyMatrix4(d.matrixWorld);
       addGlow(glowPoint.x, glowPoint.y, glowPoint.z, 0.22 * d.scale.x, i === 0 ? 0xff1633 : 0x25ff7a);
@@ -1189,14 +1189,15 @@ function spawnDrone(type=0){if(!Number.isInteger(type)||type<0||type>2)return nu
   const eye=new THREE.Mesh(eyeGeo,eyeMat);eye.position.set(0,-0.02,0.29);d.add(eye);const red=new THREE.Mesh(model[2],eyeMat),green=new THREE.Mesh(model[3],navGreen);d.add(red,green);
   const bar=new THREE.Mesh(barGeo,barBackMat),fill=new THREE.Mesh(barGeo,barMat);fill.position.z=0.003;bar.add(fill);scene.add(bar);
   const hp = def.hp * waveScale();
-  d.userData={type,hp,maxHp:hp,damage:waveScale(),cool:2+Math.random()*2,dir:Math.random()<0.5?1:-1,flash:0,burst:0,bar,fill,red,green,eye,altitude:spawnPoint.y};drones.push(d);scene.add(d);updateBar(d);drawHud();return d;
+  d.userData={type,hp,maxHp:hp,damage:damageScale(),cool:2+Math.random()*2,dir:Math.random()<0.5?1:-1,flash:0,burst:0,bar,fill,red,green,eye,altitude:spawnPoint.y};drones.push(d);scene.add(d);updateBar(d);drawHud();return d;
 }
-// Bütçe: 6 + 3w + ⌊w²/4⌋; can ve hasar: 1 + 0,08(w−1).
+// Bütçe: 6 + 3w + ⌊w²/4⌋; can: 1 + 0,08(w−1); hasar: 1 + 0,04(w−1), en çok 2 kat (5 can tek vuruşta bitmesin).
 // Maliyetler: drone 2/2/6, Asker 3, Kalkanlı 5, Koşucu 2.
 // Açılış dalgaları: 1/2/3/1/3/2; doğum aralığı: max(0,22; 0,9−0,035w).
 // Boss: 5 DEV ROBOT, 10 ANA GEMİ, 15 ÇELİK YILAN, 20 ÖRÜMCEK TANK; sonra her 5 dalgada 2–3 farklı boss.
 function waveBudget(w) { return 6 + 3 * w + Math.floor(w * w / 4); }
 function waveScale() { return 1 + 0.08 * Math.max(0, state.wave - 1); }
+function damageScale() { return Math.min(2, 1 + 0.04 * Math.max(0, state.wave - 1)); }
 const waveCosts = [2, 2, 6, 3, 5, 2], waveUnlock = [1, 2, 3, 1, 3, 2];
 const wavePlan = [], bossPlan = [];
 const robotForward = new THREE.Vector3(), robotNext = new THREE.Vector3(), robotMuzzle = new THREE.Vector3();
@@ -1272,17 +1273,19 @@ function bossPath(points, radius, ground = false) {
 }
 function flightPath(serpent) {
   // Yılan çapraz iki binanın çevresinde 8 çizer; gemi ana cadde boyunca döner. İkisi de sokak seviyesinde vurulabilir kalır.
+  const lobe = [[5.2, 6, 12], [7.8, 6.8, 20.2], [14, 7.5, 22.3], [20.2, 7.5, 20.2], [22.3, 7.5, 14], [20.2, 6.8, 7.8], [12, 6, 5.2]];
   const route = serpent
-    ? [[0, 4.6, 0], [5.5, 6, 14], [14, 7.5, 22.2], [22.2, 7.5, 14], [14, 6, 5.5],
-      [0, 5.4, 0], [-14, 6, -5.5], [-22.2, 7.5, -14], [-14, 7.5, -22.2], [-5.5, 6, -14]]
+    ? [[0, 4.6, 0], ...lobe, [0, 5.4, 0], ...lobe.toReversed().map(p => [-p[0], p[1], -p[2]])]
     : [[3.5, 10, 0], [3.5, 9, 14], [0, 11, 26], [-3.5, 10, 14], [-3.5, 9, 0], [-3.5, 10, -14], [0, 11, -26], [3.5, 9, -14]];
   return bossPath(route.map(p => new THREE.Vector3(...p)), serpent ? 1 : 4.6);
 }
 function walkerPath() {
   for (let attempt = 0; attempt < 120; attempt++) {
     const ring = Math.ceil(attempt / 12) * 3.5, angle = attempt * Math.PI / 6;
-    const cx = head.x + (attempt ? Math.cos(angle) * ring : 0);
-    const cz = head.z + (attempt ? Math.sin(angle) * ring : 0);
+    // Oyuncu köşedeyse ikinci yarıda arenanın ortasından ara; dalga boss'suz kilitlenmesin.
+    const near = attempt < 60 ? 1 : 0;
+    const cx = head.x * near + (attempt ? Math.cos(angle) * (ring - (near ? 0 : 17.5)) : 0);
+    const cz = head.z * near + (attempt ? Math.sin(angle) * (ring - (near ? 0 : 17.5)) : 0);
     const r = attempt === 0 ? 7 : 2.8, points = [];
     for (let i = 0; i < 8; i++) points.push(new THREE.Vector3(cx + Math.cos(i * Math.PI / 4) * r, 1.5, cz + Math.sin(i * Math.PI / 4) * r));
     if (Math.abs(cx) + r > 38 || Math.abs(cz) + r > 38) continue;
@@ -1309,7 +1312,7 @@ function spawnSpecialBoss(type) {
     new THREE.MeshStandardMaterial({color:def.color, metalness:0.75, roughness:0.5, emissive:0x152029}));
   const hp = def.hp * waveScale(), eye = new THREE.Mesh(eyeGeo, eyeMat), bar = new THREE.Object3D(), fill = new THREE.Object3D();
   eye.scale.setScalar(type === 8 ? 5 : 7); eye.position.set(0, type === 8 ? 0.25 : 0.65, 0.65); d.add(eye); bar.add(fill);
-  d.userData = {type, hp, maxHp:hp, damage:waveScale(), boss:true, eye, bar, fill, path, travel:0,
+  d.userData = {type, hp, maxHp:hp, damage:damageScale(), boss:true, eye, bar, fill, path, travel:0,
     cool:2, phase:0, flash:0, stagger:0, smokeTime:0, exposed:false, legs:[], segments:null, effect:null};
   if (type === 8) {
     const segments = new THREE.InstancedMesh(serpentGeo, chassisMat, 9); segments.frustumCulled = false;
@@ -1405,7 +1408,7 @@ function spawnRobot(type = 'Asker') {
   eye.scale.set(carrier ? 5 : 2.5, carrier ? 3 : 0.9, 1); d.add(eye);
   const bar = new THREE.Object3D(), fill = new THREE.Object3D(); bar.add(fill);
   const hp = def.hp * waveScale();
-  d.userData = {type, hp, maxHp:hp, damage:waveScale(), eye, bar, fill, red:{visible:false}, green:{visible:false},
+  d.userData = {type, hp, maxHp:hp, damage:damageScale(), eye, bar, fill, red:{visible:false}, green:{visible:false},
     bones, cool:2, flash:0, stagger:0, dir:Math.random()<0.5 ? -1 : 1, phase:0, burst:0,
     boss:type >= 6, rocketCool:6, stompCool:5, summonCool:5, beamTime:0, beamYaw:0, beamHit:false};
   if (carrier) {
