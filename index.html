@@ -700,7 +700,7 @@ const weaponTypes = [
   { name:'Bombaatar',damage:4,mag:4,cooldown:0.9,pellets:1,spread:0,kick:0.24,color:0xdbba32,muzzle:-0.43 }
 ];
 const boxGeo = new THREE.BoxGeometry(1, 1, 1), labelGeo = new THREE.PlaneGeometry(0.085, 0.032);
-const flashGeo = new THREE.OctahedronGeometry(0.045), flashMat = new THREE.MeshBasicMaterial({ color: 0xffee99 });
+const flashMat = new THREE.MeshBasicMaterial({ color: 0xffee99 });
 const laserGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
 const laserMat = new THREE.LineBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.5 });
 function part(g, geo, mat, x, y, z, sx, sy, sz) {
@@ -714,7 +714,7 @@ for (let tile = 0; tile < 4; tile++) {
   const x = tile * 128;
   gunCtx.fillStyle = ['#333e4c', '#25292b', '#90613c', '#85909a'][tile]; gunCtx.fillRect(x, 0, 128, 128);
   // Green stores roughness; blue stores metalness.
-  surfaceCtx.fillStyle = ['rgb(0,105,245)', 'rgb(0,220,0)', 'rgb(0,175,0)', 'rgb(0,130,255)'][tile];
+  surfaceCtx.fillStyle = ['rgb(240,170,245)', 'rgb(220,220,0)', 'rgb(225,175,0)', 'rgb(255,100,255)'][tile];
   surfaceCtx.fillRect(x, 0, 128, 128);
   for (let j = 0; j < 160; j++) {
     gunCtx.strokeStyle = tile === 2 ? (j % 3 ? '#3e211c55' : '#dba06455') : '#ffffff08';
@@ -726,10 +726,29 @@ for (let tile = 0; tile < 4; tile++) {
     gunCtx.fillStyle = '#080a0c'; gunCtx.fillRect(x + k, y, 2, 2);
   }
 }
+// Oyuklarda AO, kenarlarda aşınma; normal haritasında polimer pütürü ve ahşap lifleri.
+const normalCanvas = gunCanvas.cloneNode(), nc = normalCanvas.getContext('2d');
+nc.fillStyle = '#8080ff'; nc.fillRect(0, 0, 512, 128);
+for (let tile = 0; tile < 4; tile++) {
+  const x = tile * 128;
+  gunCtx.strokeStyle = '#b8bec780'; gunCtx.strokeRect(x + 2, 2, 124, 124);
+  surfaceCtx.strokeStyle = 'rgb(95,210,120)'; surfaceCtx.strokeRect(x + 6, 6, 116, 116);
+  for (let i = 0; i < 1100; i++) {
+    const u = x + 8 + Math.random() * 112, v = 8 + Math.random() * 112;
+    nc.fillStyle = i % 2 ? '#758eff' : '#8b72ff'; nc.fillRect(u, v, tile === 2 ? 1 : 2, tile === 2 ? 9 : 1);
+  }
+  for (const y of [17, 110]) {
+    gunCtx.fillStyle = '#161a20'; gunCtx.beginPath(); gunCtx.arc(x + 17, y, 4, 0, Math.PI * 2); gunCtx.fill();
+    gunCtx.fillStyle = '#9aa3ab'; gunCtx.fillRect(x + 14, y - 0.5, 6, 1);
+  }
+}
 const gunTexture = new THREE.CanvasTexture(gunCanvas), surfaceTexture = new THREE.CanvasTexture(surfaceCanvas);
+const gunNormal = new THREE.CanvasTexture(normalCanvas);
 gunTexture.colorSpace = THREE.SRGBColorSpace;
 const gunMaterial = new THREE.MeshStandardMaterial({map: gunTexture, metalnessMap: surfaceTexture,
-  roughnessMap: surfaceTexture, metalness: 1, roughness: 1, bumpMap: gunTexture, bumpScale: 0.00015, envMapIntensity: 3.5,
+  side: THREE.DoubleSide, // Sol el kemikle aynalanır; ters sarımlı eldiven yüzleri de görünmeli.
+  roughnessMap: surfaceTexture, aoMap: surfaceTexture, aoMapIntensity: 0.65, normalMap: gunNormal,
+  normalScale: new THREE.Vector2(0.16, 0.16), metalness: 1, roughness: 1, envMapIntensity: 1.4,
   // Gece sahnesinde siyah metal kayboluyor: dokudan hafif öz-aydınlatma, ek ışık maliyeti yok.
   emissive: 0x8090a0, emissiveMap: gunTexture, emissiveIntensity: 0.9});
 const lensCanvas = Object.assign(document.createElement('canvas'), {width: 128, height: 128}), lensCtx = lensCanvas.getContext('2d');
@@ -751,15 +770,20 @@ function buildGunModel(index) {
     groups[group].push(geometry);
   }
   function box(group, tile, x, y, z, w, h, d, rx = 0, ry = 0, rz = 0) {
-    add(group, new THREE.BoxGeometry(w, h, d), tile, x, y, z, rx, ry, rz);
+    const b = Math.min(w, h, d) * 0.16, shape = new THREE.Shape();
+    shape.moveTo(-w / 2 + b, -h / 2 + b); shape.lineTo(w / 2 - b, -h / 2 + b);
+    shape.lineTo(w / 2 - b, h / 2 - b); shape.lineTo(-w / 2 + b, h / 2 - b); shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, {depth:d - 2 * b, bevelEnabled:true, bevelSegments:1, steps:1, bevelSize:b, bevelThickness:b});
+    geo.translate(0, 0, -d / 2 + b);
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, THREE.MathUtils.clamp(uv.getX(i) / w + 0.5, 0, 1), THREE.MathUtils.clamp(uv.getY(i) / Math.max(h, d) + 0.5, 0, 1));
+    add(group, geo, tile, x, y, z, rx, ry, rz);
   }
   function tube(group, tile, x, y, z, radius, length, bore = 0) {
-    const shape = new THREE.Shape(); shape.absarc(0, 0, radius, 0, Math.PI * 2, false);
-    if (bore) { const hole = new THREE.Path(); hole.absarc(0, 0, bore, 0, Math.PI * 2, true); shape.holes.push(hole); }
-    const geo = new THREE.ExtrudeGeometry(shape, {depth: length, bevelEnabled: false, curveSegments: 8});
-    geo.translate(0, 0, -length / 2);
-    const uv = geo.attributes.uv;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) / (2 * radius) + 1.5) % 1, (uv.getY(i) / length + 1) % 1);
+    const lip = Math.min(radius * 0.12, length * 0.15), inner = bore || radius * 0.05;
+    const profile = [[inner,-length/2],[radius-lip,-length/2],[radius,-length/2+lip],
+      [radius,length/2-lip],[radius-lip,length/2],[inner,length/2],[inner,-length/2]].map(p => new THREE.Vector2(...p));
+    const geo = new THREE.LatheGeometry(profile, 10); geo.rotateX(Math.PI / 2);
     add(group, geo, tile, x, y, z);
   }
   function rail(z, length) {
@@ -874,12 +898,15 @@ function buildGunModel(index) {
   return {geometry, lens};
 }
 const gunModels = weaponTypes.map((_, i) => buildGunModel(i));
-const gloveMaterial = new THREE.MeshStandardMaterial({color:0x8a7354, roughness:0.9,
-  emissive:0x8a7354, emissiveIntensity:0.6});
 function buildGlove() {
   const pieces = [];
   function block(x, y, z, w, h, d, bone = 0, rotation = 0) {
-    const source = new THREE.BoxGeometry(w, h, d), geo = source.toNonIndexed(); source.dispose();
+    const source = new THREE.CapsuleGeometry(0.5, 0.5, 2, 6);
+    source.scale(w, h / 1.5, d);
+    const p = source.attributes.position;
+    for (let i = 0; i < p.count; i++) { const taper = 1 - Math.max(0, p.getY(i) / h) * 0.22; p.setX(i, p.getX(i) * taper); }
+    source.computeVertexNormals();
+    const geo = source.toNonIndexed(); source.dispose();
     geo.rotateX(rotation); geo.translate(x, y, z);
     const count = geo.attributes.position.count;
     const indices = new Uint16Array(count * 4), weights = new Float32Array(count * 4);
@@ -904,12 +931,32 @@ function buildGlove() {
   return geometry;
 }
 const gloveGeometry = buildGlove();
+// Eldivenler de silahın tek iskelet çizimine katılır; parmak/kol kemikleri korunur.
+for (let modelIndex = 0; modelIndex < gunModels.length; modelIndex++) {
+  const template = gunModels[modelIndex], pieces = [template.geometry];
+  for (let hand = 0; hand < (modelIndex ? 2 : 1); hand++) {
+    const g = gloveGeometry.clone();
+    if (hand) {
+      g.scale(-1, 1, 1);
+      for (const attribute of Object.values(g.attributes)) for (let i = 0; i < attribute.count; i += 3) for (let c = 0; c < attribute.itemSize; c++) {
+        const a = (i + 1) * attribute.itemSize + c, b = (i + 2) * attribute.itemSize + c, value = attribute.array[a];
+        attribute.array[a] = attribute.array[b]; attribute.array[b] = value;
+      }
+    }
+    const skin = g.attributes.skinIndex, uv = g.attributes.uv;
+    for (let i = 0; i < skin.count; i++) { skin.setX(i, skin.getX(i) + 3 + hand * 3); uv.setXY(i, (130 + uv.getX(i) * 124) / 512, (2 + uv.getY(i) * 124) / 128); }
+    pieces.push(g);
+  }
+  template.geometry = mergeGeometries(pieces);
+  if (!template.geometry) throw new Error('Silah ve eldiven birleştirilemedi');
+  if (template.geometry.attributes.position.count / 3 + (template.lens ? template.lens.attributes.position.count / 3 : 0) > 6000) throw new Error('Silah üçgen bütçesi aşıldı');
+  for (const piece of pieces) piece.dispose();
+}
 function makeGlove() {
-  const mesh = new THREE.SkinnedMesh(gloveGeometry, gloveMaterial);
-  const palm = new THREE.Bone(), finger = new THREE.Bone(), arm = new THREE.Bone();
+  const mesh = new THREE.Bone();
+  const finger = new THREE.Bone(), arm = new THREE.Bone();
   finger.position.set(0.025, -0.025, 0);
-  mesh.add(palm); palm.add(finger, arm);
-  mesh.bind(new THREE.Skeleton([palm, finger, arm])); mesh.frustumCulled = false;
+  mesh.add(finger, arm);
   mesh.userData.finger = finger; mesh.userData.arm = arm;
   return mesh;
 }
@@ -919,7 +966,6 @@ function makeGun() {
       const bone = new THREE.Bone(); bone.name = name; model.add(bone); return bone;
     });
     const mesh = new THREE.SkinnedMesh(template.geometry, gunMaterial); model.add(mesh);
-    mesh.bind(new THREE.Skeleton(bones));
     // Moving parts can leave the bind-pose bounds during reload.
     mesh.frustumCulled = false;
     if (template.lens) {
@@ -928,8 +974,11 @@ function makeGun() {
     const grip = makeGlove(); grip.name = 'grip'; model.add(grip);
     if (i > 0) {
       const support = makeGlove(); support.name = 'support';
-      support.scale.x = -1; support.visible = false; model.add(support);
+      support.visible = false; model.add(support);
+      bones.push(support, support.userData.finger, support.userData.arm);
     }
+    bones.splice(3, 0, grip, grip.userData.finger, grip.userData.arm);
+    mesh.bind(new THREE.Skeleton(bones));
     model.visible = i === 0; gun.add(model); return model;
   });
   const mechanisms = models.map(model => ({action: model.getObjectByName('action'), magazine: model.getObjectByName('magazine')}));
@@ -938,7 +987,7 @@ function makeGun() {
   const label = new THREE.Mesh(labelGeo, new THREE.MeshBasicMaterial({ map: tex }));
   label.rotation.y = -Math.PI / 2;
   const laser = new THREE.Line(laserGeo, laserMat);
-  const flash = new THREE.Mesh(flashGeo, flashMat), light = new THREE.Object3D();
+  const flash = new THREE.Object3D(), light = new THREE.Object3D();
   flash.visible = false; gun.add(label, flash, light, laser);
   return { gun, models, mechanisms, label, laser, canvas, tex, flash, light, index: 0, ammo: weaponTypes.map(w=>w.mag),
     cycle: 0, roll: 0, reload: 0, cooldown: 0, recoil: 0, flashTime: 0, held: false, reloadPressed: false, gamepad: null, handedness: null };
@@ -1102,7 +1151,9 @@ const enemyTypes = [
   { name: 'Kalkanlı', hp: 9, speed: 1.2, size: 1, color: 0x89834d, score: 40 },
   { name: 'Koşucu', hp: 2, speed: 5, size: 0.65, color: 0xbd543e, score: 20 },
   { name: 'DEV ROBOT', hp: 100, speed: 1.1, size: 2.22, color: 0x536473, score: 600 },
-  { name: 'ANA GEMİ', hp: 150, speed: 1.5, size: 3, color: 0x584574, score: 1000 }
+  { name: 'ANA GEMİ', hp: 150, speed: 1.5, size: 3, color: 0x584574, score: 1000 },
+  { name: 'ÇELİK YILAN', hp: 180, speed: 7, size: 1, color: 0x567c86, score: 1400 },
+  { name: 'ÖRÜMCEK TANK', hp: 220, speed: 2, size: 1, color: 0x8a714c, score: 1800 }
 ];
 const head = new THREE.Vector3(), headQ = new THREE.Quaternion(), v = new THREE.Vector3();
 const lastHead = new THREE.Vector3(), headVelocity = new THREE.Vector3();
@@ -1143,6 +1194,7 @@ function spawnDrone(type=0){if(!Number.isInteger(type)||type<0||type>2)return nu
 // Bütçe: 6 + 3w + ⌊w²/4⌋; can ve hasar: 1 + 0,08(w−1).
 // Maliyetler: drone 2/2/6, Asker 3, Kalkanlı 5, Koşucu 2.
 // Açılış dalgaları: 1/2/3/1/3/2; doğum aralığı: max(0,22; 0,9−0,035w).
+// Boss: 5 DEV ROBOT, 10 ANA GEMİ, 15 ÇELİK YILAN, 20 ÖRÜMCEK TANK; sonra her 5 dalgada 2–3 farklı boss.
 function waveBudget(w) { return 6 + 3 * w + Math.floor(w * w / 4); }
 function waveScale() { return 1 + 0.08 * Math.max(0, state.wave - 1); }
 const waveCosts = [2, 2, 6, 3, 5, 2], waveUnlock = [1, 2, 3, 1, 3, 2];
@@ -1206,8 +1258,139 @@ const shieldGeo = new THREE.BoxGeometry(0.9, 0.92, 0.12);
 const stompGeo = new THREE.RingGeometry(0.94, 1, 32);
 const bossEffectMat = new THREE.MeshBasicMaterial({color:0xff5522, side:THREE.DoubleSide});
 const beamGeo = new THREE.BoxGeometry(1, 1, 1);
+// Yay uzunluğu örnekleri doğumda hesaplanır; döngüde yeni vektör veya geometri yok.
+function bossPath(points, radius, ground = false) {
+  const curve = new THREE.CatmullRomCurve3(points, true, 'centripetal');
+  curve.arcLengthDivisions = 512; curve.updateArcLengths();
+  const samples = curve.getSpacedPoints(512), tangents = [];
+  for (let i = 0; i < samples.length - 1; i++) {
+    if (Math.abs(samples[i].x) > 38 || Math.abs(samples[i].z) > 38) return null;
+    if (ground ? robotBlocked(samples[i].x, samples[i].z, radius, 4) : coverHit(samples[i], samples[i + 1], radius) !== Infinity) return null;
+    tangents.push(new THREE.Vector3().subVectors(samples[i + 1], samples[i]).normalize());
+  }
+  return {curve, samples, tangents, length:curve.getLength()};
+}
+function flightPath(serpent) {
+  // Yılan çapraz iki binanın çevresinde 8 çizer; gemi ana cadde boyunca döner. İkisi de sokak seviyesinde vurulabilir kalır.
+  const route = serpent
+    ? [[0, 4.6, 0], [5.5, 6, 14], [14, 7.5, 22.2], [22.2, 7.5, 14], [14, 6, 5.5],
+      [0, 5.4, 0], [-14, 6, -5.5], [-22.2, 7.5, -14], [-14, 7.5, -22.2], [-5.5, 6, -14]]
+    : [[3.5, 10, 0], [3.5, 9, 14], [0, 11, 26], [-3.5, 10, 14], [-3.5, 9, 0], [-3.5, 10, -14], [0, 11, -26], [3.5, 9, -14]];
+  return bossPath(route.map(p => new THREE.Vector3(...p)), serpent ? 1 : 4.6);
+}
+function walkerPath() {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const ring = Math.ceil(attempt / 12) * 3.5, angle = attempt * Math.PI / 6;
+    const cx = head.x + (attempt ? Math.cos(angle) * ring : 0);
+    const cz = head.z + (attempt ? Math.sin(angle) * ring : 0);
+    const r = attempt === 0 ? 7 : 2.8, points = [];
+    for (let i = 0; i < 8; i++) points.push(new THREE.Vector3(cx + Math.cos(i * Math.PI / 4) * r, 1.5, cz + Math.sin(i * Math.PI / 4) * r));
+    if (Math.abs(cx) + r > 38 || Math.abs(cz) + r > 38) continue;
+    const path = bossPath(points, 2.2, true); if (path) return path;
+  }
+  return null;
+}
+function sampleBoss(path, distance, position, tangent) {
+  const f = ((distance / path.length % 1 + 1) % 1) * 512, i = Math.floor(f), a = f - i;
+  position.lerpVectors(path.samples[i], path.samples[i + 1], a);
+  tangent.lerpVectors(path.tangents[i], path.tangents[(i + 1) % 512], a).normalize();
+}
+const pathTangent = new THREE.Vector3(), pathLook = new THREE.Vector3(), bankTangent = new THREE.Vector3(), bankPosition = new THREE.Vector3();
+function pathBank(path, travel, tangent) {
+  sampleBoss(path, travel + 2, bankPosition, bankTangent);
+  return THREE.MathUtils.clamp((tangent.x * bankTangent.z - tangent.z * bankTangent.x) * 2, -0.3, 0.3);
+}
+const serpentGeo = new THREE.IcosahedronGeometry(0.75, 1), walkerGeo = new THREE.SphereGeometry(1, 12, 8);
+const legGeo = new THREE.CylinderGeometry(0.12, 0.2, 1, 6), legAxis = new THREE.Vector3(0, 1, 0);
+function spawnSpecialBoss(type) {
+  readHead(); const path = type === 8 ? flightPath(true) : walkerPath();
+  if (!path || robots.length >= 12) return null;
+  const def = enemyTypes[type], d = new THREE.Mesh(type === 8 ? serpentGeo : walkerGeo,
+    new THREE.MeshStandardMaterial({color:def.color, metalness:0.75, roughness:0.5, emissive:0x152029}));
+  const hp = def.hp * waveScale(), eye = new THREE.Mesh(eyeGeo, eyeMat), bar = new THREE.Object3D(), fill = new THREE.Object3D();
+  eye.scale.setScalar(type === 8 ? 5 : 7); eye.position.set(0, type === 8 ? 0.25 : 0.65, 0.65); d.add(eye); bar.add(fill);
+  d.userData = {type, hp, maxHp:hp, damage:waveScale(), boss:true, eye, bar, fill, path, travel:0,
+    cool:2, phase:0, flash:0, stagger:0, smokeTime:0, exposed:false, legs:[], segments:null, effect:null};
+  if (type === 8) {
+    const segments = new THREE.InstancedMesh(serpentGeo, chassisMat, 9); segments.frustumCulled = false;
+    for (let i = 0; i < 9; i++) segments.setColorAt(i, effectColor.setHex(i === 4 ? 0xff5522 : def.color));
+    scene.add(segments); d.userData.segments = segments;
+    const weak = new THREE.Mesh(eyeGeo, eyeMat); weak.scale.setScalar(8); scene.add(weak); d.userData.weak = weak;
+    // İkinci zayıf nokta da baş gibi aynı boss hasar yoluna gider.
+    weak.raycast = function(raycaster, hits) { const first = hits.length; THREE.Mesh.prototype.raycast.call(this, raycaster, hits); for (let i = first; i < hits.length; i++) hits[i].object = eye; };
+    d.raycast = function(raycaster, hits) {
+      THREE.Mesh.prototype.raycast.call(this, raycaster, hits);
+      const first = hits.length; segments.raycast(raycaster, hits);
+      for (let i = first; i < hits.length; i++) hits[i].object = d;
+      weak.raycast(raycaster, hits);
+    };
+  } else {
+    d.scale.set(1.4, 0.7, 1.7);
+    const legs = new THREE.InstancedMesh(legGeo, chassisMat, 12); legs.frustumCulled = false; scene.add(legs); d.userData.legMesh = legs;
+    for (let i = 0; i < 6; i++) d.userData.legs.push({foot:new THREE.Vector3(), knee:new THREE.Vector3(), hip:new THREE.Vector3(), planted:false});
+    const effect = new THREE.Mesh(stompGeo, bossEffectMat); effect.rotation.x = -Math.PI / 2; effect.visible = false;
+    scene.add(effect); d.userData.effect = effect;
+    d.userData.mortarTarget = new THREE.Vector3(); d.userData.mortarFrom = new THREE.Vector3();
+    d.userData.mortarTime = -1;
+    const shell = new THREE.Mesh(orbGeo, orbMat); shell.scale.setScalar(2); shell.visible = false; scene.add(shell); d.userData.mortar = shell;
+    eye.raycast = function(raycaster, hits) { if (d.userData.exposed) THREE.Mesh.prototype.raycast.call(this, raycaster, hits); };
+  }
+  sampleBoss(path, 0, d.position, pathTangent); robots.push(d); drones.push(d); scene.add(d); d.updateMatrixWorld(true); drawHud(); return d;
+}
+function updateSpecialBoss(d, dt) {
+  const u = d.userData;
+  u.phase += dt; u.flash = Math.max(0, u.flash - dt);
+  u.exposed = u.type === 9 && u.phase % 9 > 6;
+  if (!u.exposed) u.travel += enemyTypes[u.type].speed * dt;
+  sampleBoss(u.path, u.travel, d.position, pathTangent);
+  pathLook.copy(d.position).add(pathTangent); d.lookAt(pathLook);
+  d.rotation.z = u.type === 8 ? pathBank(u.path, u.travel, pathTangent) : 0;
+  d.material.emissive.setHex(u.flash > 0 ? 0x885522 : u.exposed ? 0x663010 : 0x152029);
+  if (u.type === 8) {
+    for (let i = 0; i < 9; i++) {
+      sampleBoss(u.path, u.travel - (i + 1) * 1.35, robotNext, pathTangent);
+      pathLook.copy(robotNext).add(pathTangent); effectMatrix.lookAt(pathLook, robotNext, worldUp); effectQ.setFromRotationMatrix(effectMatrix);
+      effectScale.setScalar(1 - i * 0.055); effectMatrix.compose(robotNext, effectQ, effectScale); u.segments.setMatrixAt(i, effectMatrix);
+      if (i === 4) u.weak.position.copy(robotNext);
+    }
+    u.segments.instanceMatrix.needsUpdate = true;
+    if ((u.cool -= dt) <= 0 && coverHit(d.position, head) === Infinity) { launchOrb(d); u.cool = 1.6; }
+  } else {
+    u.eye.visible = u.exposed;
+    for (let i = 0; i < 6; i++) {
+      const leg = u.legs[i], side = i % 2 ? 1 : -1, z = (Math.floor(i / 2) - 1) * 1.2;
+      const stride = u.exposed ? 0 : Math.sin(u.phase * 5 + i * Math.PI);
+      leg.hip.set(side * 0.9, 0, z).applyQuaternion(d.quaternion).add(d.position);
+      leg.foot.set(side * 2.1, -1.45 + Math.max(0, stride) * 0.6, z + stride * 0.45).applyQuaternion(d.quaternion).add(d.position);
+      leg.knee.lerpVectors(leg.hip, leg.foot, 0.5); leg.knee.y += 0.8;
+      if (stride <= 0 && !leg.planted) groundEffect(leg.foot, true); leg.planted = stride <= 0;
+      for (let j = 0; j < 2; j++) {
+        const a = j ? leg.knee : leg.hip, b = j ? leg.foot : leg.knee;
+        robotNext.subVectors(b, a); const length = robotNext.length(); robotNext.normalize(); effectQ.setFromUnitVectors(legAxis, robotNext);
+        pathLook.lerpVectors(a, b, 0.5); effectScale.set(1, length, 1); effectMatrix.compose(pathLook, effectQ, effectScale); u.legMesh.setMatrixAt(i * 2 + j, effectMatrix);
+      }
+    }
+    u.legMesh.instanceMatrix.needsUpdate = true;
+    if ((u.cool -= dt) <= 0 && u.mortarTime < 0 && coverHit(d.position, head) === Infinity) {
+      u.mortarTarget.set(head.x, landingHeight(head, head.y) + 0.04, head.z); u.mortarFrom.copy(d.position);
+      u.mortarTime = 0; u.cool = 5; u.effect.visible = u.mortar.visible = true; u.effect.position.copy(u.mortarTarget); u.effect.scale.setScalar(2.5);
+    }
+    if (u.mortarTime >= 0) {
+      u.mortarTime += dt; const t = Math.min(1, u.mortarTime / 2);
+      previous.copy(u.mortar.position); u.mortar.position.lerpVectors(u.mortarFrom, u.mortarTarget, t); u.mortar.position.y += Math.sin(t * Math.PI) * 9;
+      if (u.mortarTime > dt && coverHit(previous, u.mortar.position, 0.2) !== Infinity) u.mortarTime = 2;
+      if (u.mortarTime >= 2) {
+        explosionEffect(u.mortar.position);
+        if (head.distanceToSquared(u.mortar.position) < 6.25 && coverHit(u.mortar.position, head) === Infinity) hurt(u.mortarFrom, u.damage * 1.5);
+        u.effect.visible = u.mortar.visible = false; u.mortarTime = -1;
+      }
+    }
+  }
+  d.updateMatrixWorld(true);
+}
 function spawnRobot(type = 'Asker') {
   if (typeof type === 'string') type = enemyTypes.findIndex(t => t.name === type);
+  if (type === 8 || type === 9) return spawnSpecialBoss(type);
   if (!Number.isInteger(type) || type < 3 || type > 7 || robots.length >= 12) return null;
   const def = enemyTypes[type], carrier = type === 7, size = def.size;
   if (!enemySpawn(carrier ? 7 : 0.92 * size, carrier ? 4 : 0.52 * size, !carrier)) return null;
@@ -1225,6 +1408,11 @@ function spawnRobot(type = 'Asker') {
   d.userData = {type, hp, maxHp:hp, damage:waveScale(), eye, bar, fill, red:{visible:false}, green:{visible:false},
     bones, cool:2, flash:0, stagger:0, dir:Math.random()<0.5 ? -1 : 1, phase:0, burst:0,
     boss:type >= 6, rocketCool:6, stompCool:5, summonCool:5, beamTime:0, beamYaw:0, beamHit:false};
+  if (carrier) {
+    d.userData.path = flightPath(false); d.userData.travel = 0;
+    if (!d.userData.path) { d.skeleton.dispose(); d.material.dispose(); return null; }
+    sampleBoss(d.userData.path, 0, d.position, pathTangent);
+  }
   d.raycast = function(raycaster, hits) {
     const first = hits.length;
     THREE.SkinnedMesh.prototype.raycast.call(this, raycaster, hits);
@@ -1252,7 +1440,7 @@ function spawnRobot(type = 'Asker') {
 function spawnBoss(kind = 'DEV ROBOT') {
   if (kind === 'mech') kind = 'DEV ROBOT';
   if (kind === 'carrier') kind = 'ANA GEMİ';
-  if (kind !== 'DEV ROBOT' && kind !== 'ANA GEMİ') return null;
+  if (!enemyTypes.some(t => t.name === kind && enemyTypes.indexOf(t) >= 6)) return null;
   return spawnRobot(kind);
 }
 function detachRobot(d) {
@@ -1260,6 +1448,8 @@ function detachRobot(d) {
   if (i >= 0) robots.splice(i, 1);
   if (u.plate) { const j = solids.indexOf(u.plate); if (j >= 0) solids.splice(j, 1); }
   if (u.effect) scene.remove(u.effect);
+  if (u.segments) { scene.remove(u.segments, u.weak); u.segments.dispose(); u.segments = null; }
+  if (u.legMesh) { scene.remove(u.legMesh, u.mortar); u.legMesh.dispose(); u.legMesh = null; }
 }
 function robotStep(d, dx, dz) {
   const radius = d.scale.x * 0.52, height = d.scale.x * 1.8;
@@ -1280,17 +1470,15 @@ function robotShot(d, rocket = false) {
   beep(rocket ? 140 : 300, 0.12, 'sine', 0.06, 2);
 }
 function updateRobot(d, dt) {
+  if (d.userData.type >= 8) { updateSpecialBoss(d, dt); return; }
   const u = d.userData, def = enemyTypes[u.type], carrier = u.type === 7;
   dronePrevious.copy(d.position); v.subVectors(head, d.position); v.y = 0;
   const distance = v.length(); v.normalize();
   u.stagger = Math.max(0, u.stagger - dt); u.flash = Math.max(0, u.flash - dt);
   d.rotation.y = Math.atan2(v.x, v.z);
   if (carrier) {
-    if (distance > 13) {
-      robotNext.copy(d.position).addScaledVector(v, def.speed * dt);
-      if (coverHit(d.position, robotNext, 4) === Infinity) d.position.copy(robotNext);
-    }
-    d.position.y = 7 + Math.sin(state.t + d.id) * 0.4;
+    u.travel += dt * 5; sampleBoss(u.path, u.travel, d.position, pathTangent);
+    pathLook.copy(d.position).add(pathTangent); d.lookAt(pathLook);
   } else if (u.stagger === 0) {
     const approach = u.type === 5 || distance > (u.boss ? 6 : 9) ? 1 : distance < 5 ? -1 : 0;
     robotStep(d, v.x * def.speed * dt * approach, v.z * def.speed * dt * approach);
@@ -1301,10 +1489,11 @@ function updateRobot(d, dt) {
   }
   const moving = d.position.distanceToSquared(dronePrevious) > 0.000001;
   u.phase += moving ? dt * def.speed * 5 : 0;
+  if (!carrier && moving && Math.floor(u.phase / Math.PI) !== Math.floor((u.phase - dt * def.speed * 5) / Math.PI)) groundEffect(d.position, u.type === 6);
   u.bones[1].rotation.x = moving ? Math.sin(u.phase) * 0.5 : 0;
   u.bones[2].rotation.x = -u.bones[1].rotation.x;
   u.bones[3].rotation.x = u.flash > 0 ? -0.15 : 0;
-  d.rotation.z = u.stagger > 0 ? 0.12 : 0;
+  d.rotation.z = carrier ? pathBank(u.path, u.travel, pathTangent) : u.stagger > 0 ? 0.12 : 0;
   d.material.emissive.setHex(u.flash > 0 ? 0x553322 : 0x3a4048);
   d.updateMatrixWorld(true);
   if (u.type === 5) {
@@ -1374,7 +1563,7 @@ function remove(list, obj) {
   const i = list.indexOf(obj); if (i < 0) return;
   list.splice(i, 1); scene.remove(obj);
   if (list === drones || list === wrecks) {
-    if (obj.userData.type >= 3) { detachRobot(obj); obj.skeleton.dispose(); }
+    if (obj.userData.type >= 3) { detachRobot(obj); if (obj.skeleton) obj.skeleton.dispose(); }
     scene.remove(obj.userData.bar); obj.material.dispose();
   }
   // Paylaşılan geometri ve malzemeler oyun boyunca yeniden kullanılır.
@@ -1394,11 +1583,12 @@ function launchOrb(d) {
 
 // ---------- efekt havuzları ----------
 const particleMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
-  vertexShader: `attribute float alpha; varying float opacity; varying vec3 tint;
+  vertexShader: `attribute float alpha; varying float opacity; varying vec3 tint; varying vec2 spriteUv;
     void main() { opacity = alpha; tint = instanceColor;
-      gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `varying float opacity; varying vec3 tint;
-    void main() { gl_FragColor = vec4(tint, opacity); }`
+      spriteUv = uv; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying float opacity; varying vec3 tint; varying vec2 spriteUv;
+    void main() { float a = 1.0 - smoothstep(0.12, 0.5, length(spriteUv - 0.5));
+      gl_FragColor = vec4(tint, opacity * a); }`
 });
 const effectMatrix = new THREE.Matrix4(), effectQ = new THREE.Quaternion(), effectScale = new THREE.Vector3(), effectColor = new THREE.Color();
 function makePool(cap, geo) {
@@ -1411,10 +1601,54 @@ function makePool(cap, geo) {
   }
   scene.add(mesh); return { mesh, slots, alpha, cursor: 0 };
 }
-const shells = makePool(30, new THREE.BoxGeometry(0.012, 0.03, 0.012));
-const particles = makePool(96, new THREE.BoxGeometry(0.06, 0.06, 0.06));
-const smoke = makePool(48, new THREE.BoxGeometry(0.12, 0.12, 0.12));
+const shells = makePool(30, new THREE.CylinderGeometry(0.006, 0.006, 0.03, 6));
+const particles = makePool(128, new THREE.PlaneGeometry(0.09, 0.2));
+const smoke = makePool(64, new THREE.PlaneGeometry(0.6, 0.6));
+const decals = makePool(64, new THREE.PlaneGeometry(1, 1));
+const oil = makePool(32, new THREE.PlaneGeometry(0.06, 0.09));
+const debris = makePool(32, new THREE.TetrahedronGeometry(0.08));
+const impactNormal = new THREE.Vector3(), decalUp = new THREE.Vector3(0, 0, 1);
+function markSurface(pos, normal, size = 0.12) {
+  const i = decals.cursor; emit(decals, pos, 0x15110e, 1, 0, 24, size);
+  const s = decals.slots[i]; s.pos.addScaledVector(normal, 0.012); s.vel.set(0, 0, 0);
+  effectQ.setFromUnitVectors(decalUp, normal); effectScale.setScalar(size);
+  effectMatrix.compose(s.pos, effectQ, effectScale); decals.mesh.setMatrixAt(i, effectMatrix);
+  decals.mesh.instanceMatrix.needsUpdate = true;
+}
+function surfaceImpact(hit) {
+  impactNormal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
+  const metal = hit.object.material.metalness > 0.3;
+  emit(particles, hit.point, metal ? 0xffd482 : 0xafa596, metal ? 8 : 4, 3, 0.35, 0.6);
+  emit(smoke, hit.point, environment.wetness > 0.5 ? 0x9bbdc6 : 0x9a8c76, 3, 0.6, 0.6, 0.6);
+  markSurface(hit.point, impactNormal);
+}
+function projectileImpact(pos) {
+  let nearest = Infinity; impactNormal.copy(worldUp);
+  for (const b of covers) {
+    if (pos.x < b.min.x - 0.03 || pos.x > b.max.x + 0.03 || pos.y < b.min.y - 0.03 || pos.y > b.max.y + 0.03 || pos.z < b.min.z - 0.03 || pos.z > b.max.z + 0.03) continue;
+    for (let axis = 0; axis < 3; axis++) for (let side = 0; side < 2; side++) {
+      const distance = Math.abs(pos.getComponent(axis) - (side ? b.max : b.min).getComponent(axis));
+      if (distance < nearest) { nearest = distance; impactNormal.set(0, 0, 0).setComponent(axis, side ? 1 : -1); }
+    }
+  }
+  emit(particles, pos, 0xffba66, 4, 3, 0.3, 0.5);
+  emit(smoke, pos, environment.wetness > 0.5 ? 0x9cbac5 : 0x9b8a70, 2, 0.5, 0.6, 0.6);
+  markSurface(pos, impactNormal);
+}
+function groundEffect(pos, heavy = false) {
+  robotMuzzle.set(pos.x, landingHeight(pos, pos.y) + 0.06, pos.z);
+  emit(smoke, robotMuzzle, environment.wetness > 0.5 ? 0x9cbac5 : 0x9b8a70, heavy ? 6 : 2, heavy ? 2 : 0.7, 0.5, heavy ? 1.7 : 0.6);
+}
+function explosionEffect(pos) {
+  emit(smoke, pos, 0xff8233, 6, 2, 0.35, 3);
+  emit(smoke, pos, 0x373b42, 8, 2, 2, 3);
+  emit(debris, pos, 0x66574b, 12, 6, 1.8, 1);
+  robotMuzzle.set(pos.x, landingHeight(pos, pos.y) + 0.02, pos.z);
+  markSurface(robotMuzzle, worldUp, 2.2);
+}
 function emit(pool, pos, color, count, speed, life, size = 1, q = null) {
+  if (quality === 0 && pool !== decals && pool !== shells) count = Math.max(1, Math.ceil(count / 3));
+  if (quality === 0) life *= 0.65;
   for (let n = 0; n < count; n++) {
     const i = pool.cursor; pool.cursor = (i + 1) % pool.slots.length;
     const s = pool.slots[i]; s.pos.copy(pos);
@@ -1430,10 +1664,22 @@ function updatePool(pool, dt, gravity = 9.8) {
   let dirty = false;
   for (let i = 0; i < pool.slots.length; i++) {
     const s = pool.slots[i]; if (s.life <= 0) continue;
-    dirty = true; s.life -= dt; s.vel.y -= gravity * dt; s.pos.addScaledVector(s.vel, dt);
-    if (s.pos.y <= 0.02) s.life = 0;
-    const alive = s.life > 0; effectQ.setFromAxisAngle(spinAxis, s.spin + (s.maxLife - s.life) * 8);
-    effectScale.setScalar(alive ? s.size * (pool === smoke ? 1 + s.maxLife - s.life : 1) : 0); effectMatrix.compose(s.pos, effectQ, effectScale); pool.mesh.setMatrixAt(i, effectMatrix);
+    dirty = true; s.life -= dt;
+    if (pool !== decals) {
+      s.vel.y -= gravity * dt; s.vel.x += environment.wind * dt * (pool === smoke ? 0.6 : 0.08); s.pos.addScaledVector(s.vel, dt);
+      const ground = landingHeight(s.pos, s.pos.y + 0.2) + 0.02;
+      if (s.pos.y <= ground) {
+        if (pool === shells) { s.pos.y = ground; s.vel.y = Math.abs(s.vel.y) > 0.4 ? Math.abs(s.vel.y) * 0.32 : 0; s.vel.x *= 0.55; s.vel.z *= 0.55; }
+        else s.life = 0;
+      }
+    }
+    const alive = s.life > 0;
+    if (pool !== decals || !alive) {
+      if (pool === smoke || pool === particles || pool === oil) effectQ.copy(headQ);
+      else effectQ.setFromAxisAngle(spinAxis, s.spin + (s.maxLife - s.life) * (s.vel.lengthSq() > 0.05 ? 8 : 0));
+      effectScale.setScalar(alive ? s.size * (pool === smoke ? 1 + s.maxLife - s.life : 1) : 0);
+      effectMatrix.compose(s.pos, effectQ, effectScale); pool.mesh.setMatrixAt(i, effectMatrix);
+    }
     pool.alpha.setX(i, alive ? Math.min(1, s.life / s.maxLife * 2) : 0);
   }
   if (dirty) { pool.mesh.instanceMatrix.needsUpdate = true; pool.alpha.needsUpdate = true; }
@@ -1445,7 +1691,8 @@ function damageDrone(d, damage) {
   if (state.over || d.userData.hp <= 0) return;
   const u = d.userData;
   u.hp -= damage; u.flash = 0.1; u.stagger = 0.22; updateBar(d);
-  if (u.type >= 3) emit(particles, d.position, 0xffcc66, 5, 2, 0.3);
+  emit(particles, d.position, 0xffcc66, 5, 2, 0.3);
+  emit(oil, d.position, 0x171f19, 4, 1.5, 0.8);
   if (u.boss) drawHud();
   if (u.hp > 0) return;
   addScore(enemyTypes[u.type].score);
@@ -1474,6 +1721,7 @@ function landingHeight(position, fromY) {
   return height;
 }
 function explodeWreck(d) {
+  explosionEffect(d.position);
   emit(particles, d.position, 0xffa43b, 24, 6, 0.8, 1.5);
   blastLight.position.copy(d.position); blastTime = 0.12;
   beep(65, 0.25, 'sawtooth', 0.08);
@@ -1496,7 +1744,7 @@ function updateWrecks(dt) {
     }
   }
 }
-function explode(g){readHead();emit(particles,g.position,0xffa43b,36,9,0.85,2);blastLight.position.copy(g.position);blastTime=0.12;
+function explode(g){readHead();explosionEffect(g.position);emit(particles,g.position,0xffa43b,36,9,0.85,2);blastLight.position.copy(g.position);blastTime=0.12;
   for(let i=drones.length-1;i>=0;i--){const d=drones[i],r=d.position.distanceTo(g.position);if(r<3)damageDrone(d,4*(1-r/3));}
   if(g.position.distanceToSquared(head)<4)hurt(g.position);beep(65,0.4,'sawtooth',0.18);remove(grenades,g);
 }
@@ -1648,6 +1896,8 @@ function fire(origin, dir, gamepad, hand = 0, weapon) {
   gamepad?.hapticActuators?.[0]?.pulse?.(w.index === 4 ? 1 : w.index === 2 ? 0.9 : 0.5, 60);
   w.gun.updateWorldMatrix(true, false); w.gun.getWorldQuaternion(shellQ);
   shellPos.set(0.035, 0, -0.07).applyMatrix4(w.gun.matrixWorld); emit(shells, shellPos, 0xddaa44, 1, 2, 2, 1, shellQ);
+  shellPos.set(0, 0, def.muzzle).applyMatrix4(w.gun.matrixWorld); emit(smoke, shellPos, 0xa6a8aa, 2, 0.2, 0.65, 0.2);
+  emit(particles, shellPos, 0xffdd88, 2, 0.1, 0.045, 0.8);
   shotDir.copy(dir).normalize(); shotRight.crossVectors(shotDir, worldUp);
   if (shotRight.lengthSq() < 0.0001) shotRight.set(1, 0, 0);
   shotRight.normalize(); shotUp.crossVectors(shotRight, shotDir).normalize();
@@ -1666,7 +1916,7 @@ function fire(origin, dir, gamepad, hand = 0, weapon) {
         if(earlier===o&&hits[k].instanceId===hit.instanceId){duplicate=true;break;}
       }if(duplicate)continue;
       shotEnd.copy(hit.point);emit(particles,hit.point,0xffcc66,3,3,0.25,0.35);
-      if(solids.includes(o))break;if(orbs.includes(o)){remove(orbs,o);addScore(5);break;}
+      if(solids.includes(o)){surfaceImpact(hit);break;}if(orbs.includes(o)){remove(orbs,o);addScore(5);break;}
       if(drones.includes(o)){
         const critical = hit.object === o.userData.eye;
         if (critical) showCritical(hit.point);
@@ -1712,7 +1962,7 @@ function restart() {
   body.onGround = true;
   jumpReady = true;
   blastTime=0;blastLight.intensity=0;player.position.set(0,0,0);player.rotation.set(0,0,0);setCrouch(false);
-  for (const pool of [shells, particles, smoke]) {
+  for (const pool of [shells, particles, smoke, decals, oil, debris]) {
     for (const s of pool.slots) if (s.life > 0) s.life = 0.00001;
     updatePool(pool, 0.01);
   }
@@ -1737,9 +1987,9 @@ function startWave() {
     wavePlan.push(type); budget -= waveCosts[type];
   }
   if (state.wave % 5 === 0) {
-    const count = Math.min(4, 1 + Math.floor((state.wave - 5) / 10));
-    for (let i = 0; i < count; i++) bossPlan.push(state.wave % 10 === 0 && i === 0 ? 7 : 6);
-    state.bossTitle = state.wave % 10 === 0 ? 'BOSS: ANA GEMİ' : 'BOSS: DEV ROBOT';
+    const count = state.wave <= 20 ? 1 : Math.min(3, 2 + Math.floor((state.wave - 25) / 15));
+    for (let i = 0; i < count; i++) bossPlan.push(6 + ((state.wave / 5 - 1 + i) % 4));
+    state.bossTitle = 'BOSS: ' + bossPlan.map(type => enemyTypes[type].name).join(' / ');
     state.bossWarning = state.t + 5;
   }
   state.pending = wavePlan.length + bossPlan.length; drawHud();
@@ -1762,15 +2012,13 @@ function drawHud() {
   hctx.font = state.bossWarning > state.t ? 'bold 36px sans-serif' : '26px sans-serif'; hctx.fillStyle = '#ffcc44';
   hctx.fillText(state.over ? `${state.newRecord ? 'YENİ REKOR! ' : ''}OYUN BİTTİ - yeniden başlamak için ateş et` : state.wavePause > 0 ?
     'Yeni dalga hazırlanıyor…' : state.bossWarning > state.t ? state.bossTitle : 'Robotların başını hedefle; kalkanı yandan aş!', 384, 88);
-  let bossHp = 0, bossMax = 0, bossName = '';
+  let bossRow = 0;
   for (let i = 0; i < robots.length; i++) if (robots[i].userData.boss) {
-    const u = robots[i].userData; bossHp += Math.max(0, u.hp); bossMax += u.maxHp; bossName = enemyTypes[u.type].name;
-  }
-  if (bossMax) {
-    hctx.fillStyle = '#522'; hctx.fillRect(65, 135, 638, 24);
-    hctx.fillStyle = '#ff5533'; hctx.fillRect(65, 135, 638 * bossHp / bossMax, 24);
-    hctx.fillStyle = '#fff'; hctx.font = '20px sans-serif';
-    hctx.fillText(`${bossName}  ${Math.ceil(bossHp)} / ${Math.ceil(bossMax)}`, 384, 127);
+    const u = robots[i].userData, y = 112 + bossRow++ * 26;
+    hctx.fillStyle = '#522'; hctx.fillRect(300, y, 410, 17);
+    hctx.fillStyle = '#ff5533'; hctx.fillRect(300, y, 410 * Math.max(0, u.hp) / u.maxHp, 17);
+    hctx.fillStyle = '#fff'; hctx.font = '17px sans-serif'; hctx.textAlign = 'left';
+    hctx.fillText(enemyTypes[u.type].name, 65, y + 14); hctx.textAlign = 'center';
   }
   hudTex.needsUpdate = true;
 }
@@ -1800,6 +2048,7 @@ function updateWeapons(dt) {
     const support = model.getObjectByName('support');
     if (support) {
       support.visible = desktop;
+      support.scale.setScalar(desktop ? 1 : 0);
       const front = w.index === 3 ? -0.225 : w.index === 5 ? -0.29 : -0.34;
       support.position.set(-0.025, -0.018 - tilt * 0.15,
         THREE.MathUtils.lerp(front, w.index === 5 ? -0.16 : -0.115, tilt));
@@ -1839,6 +2088,7 @@ function update(dt) {
   readHead(); updateHeadVelocity(dt); updateGrenades(dt); updateWrecks(dt); updatePickups(dt);
   updateFeedback(dt); rotorTime.value=state.t;
   updatePool(shells, dt); updatePool(particles, dt); updatePool(smoke, dt, -0.4); updateTracers(dt);
+  updatePool(decals, dt, 0); updatePool(oil, dt); updatePool(debris, dt);
   hurtFlash.material.opacity = Math.max(hurtFlash.material.opacity - dt, 0); updateWeapons(dt);
   if (state.over) return;
   state.t += dt;
@@ -1862,6 +2112,13 @@ function update(dt) {
     state.spawn = Math.max(0.22, 0.9 - state.wave * 0.035);
   }
   for (let i = drones.length - 1; i >= 0; i--) {
+    const effectEnemy = drones[i], eu = effectEnemy.userData;
+    eu.smokeTime = (eu.smokeTime || 0) - dt;
+    if (eu.smokeTime <= 0) {
+      if (eu.hp < eu.maxHp * 0.35) emit(smoke, effectEnemy.position, 0x42484c, 1, 0.3, 1.4, 1);
+      if (eu.type < 3 && effectEnemy.position.y - landingHeight(effectEnemy.position, effectEnemy.position.y) < 4) groundEffect(effectEnemy.position);
+      eu.smokeTime = quality === 0 ? 0.6 : 0.2;
+    }
     if (drones[i].userData.type >= 3) { updateRobot(drones[i], dt); if (state.over) return; continue; }
     const d = drones[i], u = d.userData, def = enemyTypes[u.type];dronePrevious.copy(d.position);v.subVectors(head,d.position);
     if (u.type === 1) {
@@ -1901,9 +2158,9 @@ function update(dt) {
     }
     const o=orbs[i];previous.copy(o.position);o.position.addScaledVector(o.userData.vel,dt);const wall=coverHit(previous,o.position);
     v.subVectors(o.position,previous);const length=v.lengthSq(),t=length?Math.max(0,Math.min(1,impact.subVectors(head,previous).dot(v)/length)):0;impact.copy(previous).addScaledVector(v,t);
-    if(wall!==Infinity&&wall<=t){impact.lerpVectors(previous,o.position,wall);emit(particles,impact,0xff9f55,4,3,0.25,0.5);remove(orbs,o);}
+    if(wall!==Infinity&&wall<=t){impact.lerpVectors(previous,o.position,wall);projectileImpact(impact);remove(orbs,o);}
     else if(impact.distanceToSquared(head)<0.09){hurt(o.userData.source, o.userData.damage);remove(orbs,o);if(state.over)return;}
-    else if(wall!==Infinity){impact.lerpVectors(previous,o.position,wall);emit(particles,impact,0xff9f55,4,3,0.25,0.5);remove(orbs,o);}
+    else if(wall!==Infinity){impact.lerpVectors(previous,o.position,wall);projectileImpact(impact);remove(orbs,o);}
     else if((o.userData.life-=dt)<=0)remove(orbs,o);
   }
 }
@@ -2033,7 +2290,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.game = { setEnvironment, environment, updateAtmosphere, weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups }; // test/hata ayıklama için
+window.game = { setEnvironment, environment, updateAtmosphere, weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups, startWave, damageDrone, bossPath, effects:{shells, particles, smoke, decals, oil, debris} }; // test/hata ayıklama için
 </script>
 </body>
 </html>
