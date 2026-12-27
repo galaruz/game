@@ -27,6 +27,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -1059,6 +1060,241 @@ function makeGun() {
     cycle: 0, roll: 0, reload: 0, cooldown: 0, recoil: 0, flashTime: 0, held: false, reloadPressed: false, gamepad: null, handedness: null };
 }
 const weapons = [makeGun(), makeGun()], controllers = [];
+// GLB hazırlığı sahneden bağımsızdır; yalnızca derlenmiş, eksiksiz paketler takılır.
+const modelAssets = {guns:'loading', enemies:'loading'};
+let importedEnemies = null;
+let modelLoadWarned = false;
+function warnModelFallback(error) {
+  if (modelLoadWarned) return;
+  modelLoadWarned = true; console.warn('GLB yüklenemedi; ilgili işlemsel modeller korunuyor.', error);
+}
+function modelNode(root, name) {
+  const node = root.children.find(o => o.name === name || o.name.replace(/_\d+$/, '') === name);
+  if (!node) throw new Error('Model düğümü eksik: ' + name);
+  return node;
+}
+function modelGeometry(root, names, skinned = true) {
+  root.updateWorldMatrix(true, true);
+  const inverse = root.matrixWorld.clone().invert(), pieces = [], pivots = [];
+  try {
+    names.forEach((name, bone) => {
+      const node = modelNode(root, name), matrix = inverse.clone().multiply(node.matrixWorld);
+      pivots.push(new THREE.Vector3().setFromMatrixPosition(matrix));
+      node.traverse(o => {
+        if (!o.isMesh) return;
+        if (!o.geometry.index) throw new Error('Model dizinsiz: ' + name);
+        const g = o.geometry.clone(); // dizin korunur: köşe sayısı üçe katlanmaz
+        pieces.push(g); g.applyMatrix4(inverse.clone().multiply(o.matrixWorld));
+        // Tüm atlaslar aynı özniteliklerle birleşir; türev normal eşlemesi teğet gerektirmez.
+        for (const key of Object.keys(g.attributes)) if (!['position','normal','uv'].includes(key)) g.deleteAttribute(key);
+        if (!g.attributes.normal || !g.attributes.uv) throw new Error('Model normal/UV eksik');
+        if (skinned) {
+          const count = g.attributes.position.count, indices = new Uint16Array(count * 4), weights = new Float32Array(count * 4);
+          for (let i = 0; i < count; i++) { indices[i * 4] = bone; weights[i * 4] = 1; }
+          g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(indices, 4));
+          g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+        }
+      });
+    });
+    const geometry = mergeGeometries(pieces);
+    if (!geometry || !geometry.attributes.position.count) throw new Error('GLB birleştirilemedi');
+    return {geometry, pivots};
+  } finally { for (const g of pieces) g.dispose(); }
+}
+function atlasMaterial(root) {
+  let material;
+  root.traverse(o => { if (o.isMesh && o.material.isMeshStandardMaterial && o.material.map) material = o.material; });
+  if (!material) throw new Error('Model atlası eksik');
+  return material;
+}
+function readableModel(material, gun = false) {
+  material.envMapIntensity = 1.4; material.side = THREE.DoubleSide;
+  if (gun) { material.emissive.setHex(0x8090a0); material.emissiveMap = material.map; material.emissiveIntensity = 0.6; }
+  material.onBeforeCompile = shader => {
+    shader.uniforms.modelDay = atmosphere.day;
+    shader.fragmentShader = 'uniform float modelDay;\n' + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n totalEmissiveRadiance *= 1.0-modelDay*0.93;' +
+      (gun ? '' : '\n totalEmissiveRadiance += emissive*(0.25+0.3*(1.0-modelDay));'));
+  };
+  material.customProgramCacheKey = () => 'glb-readable-' + gun;
+  bindGrade({material}); return material;
+}
+function disposeModelSource(root, keepTextures = false) {
+  const geometries = new Set(), materials = new Set(), textures = new Set();
+  root.traverse(o => { if (!o.isMesh) return; geometries.add(o.geometry);
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) { materials.add(m); for (const t of Object.values(m)) if (t?.isTexture) textures.add(t); }
+  });
+  for (const g of geometries) g.dispose(); for (const m of materials) m.dispose();
+  if (!keepTextures) for (const t of textures) { t.dispose(); t.image?.close?.(); }
+}
+async function warmModels(meshes) {
+  const stage = new THREE.Group(); stage.add(...meshes);
+  for (const mesh of meshes) {
+    bindGrade(mesh);
+    for (const t of Object.values(mesh.material)) if (t?.isTexture) renderer.initTexture(t);
+  }
+  if (renderer.compileAsync && renderer.extensions.has('KHR_parallel_shader_compile')) await renderer.compileAsync(stage, camera, scene);
+  else renderer.compile(stage, camera, scene);
+}
+function setModelPivots(mesh, pivots, keepPose = false) {
+  for (let i = 0; i < pivots.length; i++) {
+    if (keepPose) mesh.skeleton.bones[i].position.add(pivots[i]);
+    else mesh.skeleton.bones[i].position.copy(pivots[i]);
+    mesh.skeleton.boneInverses[i].makeTranslation(-pivots[i].x, -pivots[i].y, -pivots[i].z);
+  }
+}
+function keepHitVolume(mesh) {
+  const geometry = mesh.geometry, raycast = mesh.raycast;
+  mesh.raycast = function(raycaster, hits) {
+    const visibleGeometry = this.geometry; this.geometry = geometry;
+    try { raycast.call(this, raycaster, hits); } finally { this.geometry = visibleGeometry; }
+  };
+}
+function fitModelEye(eye, position, scale) {
+  // Görünen göz yuvaya sığar; eski geniş kritik vuruş hacmi küçülmez.
+  eye.updateMatrix(); const hitLocal = eye.matrix.clone(), hitWorld = new THREE.Matrix4(), raycast = eye.raycast;
+  eye.position.fromArray(position); eye.scale.fromArray(scale);
+  eye.raycast = function(raycaster, hits) {
+    const matrix = this.matrixWorld; hitWorld.multiplyMatrices(this.parent.matrixWorld, hitLocal); this.matrixWorld = hitWorld;
+    try { raycast.call(this, raycaster, hits); } finally { this.matrixWorld = matrix; }
+  };
+}
+async function loadGunAssets() {
+  const sources = [], built = [], textures = []; let material;
+  try {
+    // İki atlas tek çizimde: yerleşim ve çözünürlük dosyadan okunur.
+    const results = await Promise.allSettled(['guns','hands'].map(async name => {
+      const gltf = await new GLTFLoader().loadAsync('./assets/' + name + '.glb'); sources.push(gltf.scene); return gltf.scene;
+    }));
+    if (results.some(r => r.status === 'rejected')) throw new Error('Silah/eldiven dosyası yüklenemedi');
+    const [guns, hands] = results.map(r => r.value), originals = [atlasMaterial(guns), atlasMaterial(hands)];
+    material = originals[0].clone();
+    const packed = new Map();
+    for (const key of ['map','normalMap','roughnessMap','metalnessMap','aoMap']) {
+      const pair = originals.map(m => m[key]);
+      if (pair.some(t => !t)) throw new Error('Model atlas haritası eksik: ' + key);
+      const id = pair.map(t => t.uuid).join('/');
+      if (!packed.has(id)) {
+        // Quest'te 1024: iki atlas yan yana ~130 MB yerine ~32 MB ekran belleği.
+        const limit = /OculusBrowser|Quest/.test(navigator.userAgent) ? 1024 : 2048;
+        const width = Math.min(limit, Math.max(...pair.map(t => t.image.width))), height = Math.min(limit, Math.max(...pair.map(t => t.image.height)));
+        if (width * 2 > renderer.capabilities.maxTextureSize || height > renderer.capabilities.maxTextureSize) throw new Error('Atlas GPU sınırını aşıyor');
+        const canvas = Object.assign(document.createElement('canvas'), {width:width * 2, height}), ctx = canvas.getContext('2d');
+        pair.forEach((t, i) => ctx.drawImage(t.image, i * width, 0, width, height));
+        const t = new THREE.CanvasTexture(canvas); t.flipY = false; t.colorSpace = pair[0].colorSpace;
+        textures.push(t); packed.set(id, t);
+      }
+      material[key] = packed.get(id);
+    }
+    readableModel(material, true);
+    const gloves = ['gloveGrip','gloveSupport'].map(name => modelGeometry(modelNode(hands, name), ['palm','finger','forearm']));
+    try {
+      for (let i = 0; i < 6; i++) {
+        const root = modelNode(guns, 'gun' + i), gun = modelGeometry(root, ['body','action','magazine']), pieces = [gun.geometry];
+        const uv = gun.geometry.attributes.uv;
+        for (let j = 0; j < uv.count; j++) uv.setX(j, uv.getX(j) * 0.5);
+        for (let hand = 0; hand < (i ? 2 : 1); hand++) {
+          const g = gloves[hand].geometry.clone(), skin = g.attributes.skinIndex, uv = g.attributes.uv;
+          for (let j = 0; j < skin.count; j++) { skin.setX(j, skin.getX(j) + 3 + hand * 3); uv.setX(j, 0.5 + uv.getX(j) * 0.5); }
+          pieces.push(g);
+        }
+        const geometry = mergeGeometries(pieces); for (const g of pieces) g.dispose();
+        if (!geometry) throw new Error('Silah/eldiven birleşimi geçersiz');
+        const template = {geometry, lens:null, pivots:gun.pivots, fingers:gloves.map(g => g.pivots[1])}; built.push(template);
+        if (gunModels[i].lens) template.lens = modelGeometry(root, ['lens'], false).geometry;
+      }
+    } finally { for (const g of gloves) g.geometry.dispose(); }
+    await warmModels(built.map((t, i) => {
+      const mesh = new THREE.SkinnedMesh(t.geometry, material);
+      mesh.bind(weapons[0].models[i].children.find(o => o.isSkinnedMesh).skeleton, new THREE.Matrix4()); return mesh;
+    }));
+    await warmModels(built.filter(t => t.lens).map(t => new THREE.Mesh(t.lens, lensMaterial)));
+    for (const w of weapons) w.models.forEach((model, i) => {
+      const mesh = model.children.find(o => o.isSkinnedMesh), t = built[i]; mesh.geometry = t.geometry; mesh.material = material;
+      if (t.lens) model.getObjectByName('lens').geometry = t.lens;
+      setModelPivots(mesh, t.pivots, true);
+      for (let hand = 0; hand < (i ? 2 : 1); hand++) {
+        const n = 4 + hand * 3, p = t.fingers[hand]; mesh.skeleton.bones[n].position.copy(p);
+        mesh.skeleton.boneInverses[n].makeTranslation(-p.x, -p.y, -p.z);
+      }
+    });
+    for (let i = 0; i < gunModels.length; i++) {
+      gunModels[i].geometry.dispose(); gunModels[i].lens?.dispose();
+      gunModels[i].geometry = built[i].geometry; gunModels[i].lens = built[i].lens;
+    }
+    gunMaterial.dispose(); for (const t of [gunTexture,surfaceTexture,gunNormal]) t.dispose(); gloveGeometry.dispose();
+    modelAssets.guns = 'ready';
+  } catch (error) {
+    for (const t of built) { t.geometry.dispose(); t.lens?.dispose(); } for (const t of textures) t.dispose(); material?.dispose();
+    modelAssets.guns = 'fallback'; warnModelFallback(error);
+  } finally { for (const root of sources) disposeModelSource(root); }
+}
+async function loadEnemyAssets() {
+  let source, material, legMaterial; const templates = {}, geometries = [];
+  try {
+    source = (await new GLTFLoader().loadAsync('./assets/enemies.glb')).scene;
+    material = readableModel(atlasMaterial(source).clone()); material.emissive.setHex(0x3a4048);
+    for (const name of ['drone0','drone1','drone2','asker','kalkanli','kosucu','devrobot','anagemi','yilanhead','yilansegment','orumcekbody','orumceklegupper','orumceklegLower']) {
+      const robot = ['asker','kalkanli','kosucu','devrobot'].includes(name);
+      templates[name] = modelGeometry(modelNode(source, name), robot ? ['body','legL','legR','arm'] : ['body'], robot || name === 'anagemi');
+      geometries.push(templates[name].geometry);
+    }
+    // İki farklı bacak parçası tek instans çiziminde, çift/tek instans uygun yarıyı seçer.
+    const halves = ['orumceklegupper','orumceklegLower'].map((name, i) => {
+      const g = templates[name].geometry; g.scale(1, (i ? -1 : 1) / 1.5, 1); g.translate(0, -0.5, 0);
+      g.setAttribute('legHalf', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(i), 1)); return g;
+    });
+    const legGeometry = mergeGeometries(halves); if (!legGeometry) throw new Error('Örümcek bacağı birleştirilemedi');
+    geometries.push(legGeometry); templates.legs = {geometry:legGeometry};
+    legMaterial = readableModel(material.clone());
+    const compile = legMaterial.onBeforeCompile, key = legMaterial.customProgramCacheKey();
+    legMaterial.onBeforeCompile = function(shader, r) {
+      compile.call(this, shader, r);
+      shader.vertexShader = 'attribute float legHalf;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\n transformed *= 1.0-step(0.5,abs(legHalf-mod(float(gl_InstanceID),2.0)));');
+    };
+    legMaterial.customProgramCacheKey = () => key + '|leg-half';
+    templates.orumcekbody.geometry.scale(1 / 1.4, 1 / 0.7, 1 / 1.7);
+    const samples = Object.entries(templates).filter(([name]) => !name.startsWith('orumcekleg')).map(([name, t]) => {
+      if (name === 'legs' || name === 'yilansegment') {
+        const mesh = new THREE.InstancedMesh(t.geometry, name === 'legs' ? legMaterial : material, 12);
+        if (name === 'yilansegment') mesh.setColorAt(0, new THREE.Color(0xffffff)); return mesh;
+      }
+      if (!t.geometry.attributes.skinIndex) return new THREE.Mesh(t.geometry, material);
+      const mesh = new THREE.SkinnedMesh(t.geometry, material), bones = t.pivots.map(p => { const b = new THREE.Bone(); b.position.copy(p); mesh.add(b); return b; });
+      mesh.bind(new THREE.Skeleton(bones)); return mesh;
+    });
+    try { await warmModels(samples); } finally { for (const mesh of samples) { mesh.skeleton?.dispose(); if (mesh.isInstancedMesh) mesh.dispose(); } }
+    importedEnemies = {templates, material, legMaterial}; modelAssets.enemies = 'ready';
+  } catch (error) {
+    for (const g of geometries) g.dispose(); material?.dispose(); legMaterial?.dispose();
+    modelAssets.enemies = 'fallback'; warnModelFallback(error);
+  } finally { if (source) disposeModelSource(source, modelAssets.enemies === 'ready'); }
+}
+function applyEnemyAsset(d) {
+  if (!importedEnemies) return;
+  const u = d.userData, names = ['drone0','drone1','drone2','asker','kalkanli','kosucu','devrobot','anagemi','yilanhead','orumcekbody'];
+  const t = importedEnemies.templates[names[u.type]];
+  keepHitVolume(d); d.geometry = t.geometry;
+  const oldMaterial = d.material;
+  d.material = readableModel(importedEnemies.material.clone()); d.material.color.setHex(enemyTypes[u.type].color);
+  d.material.emissive.copy(oldMaterial.emissive); oldMaterial.dispose();
+  if (d.isSkinnedMesh) setModelPivots(d, t.pivots);
+  if (u.type < 3) {
+    // GLB gövde kolları/motorları da içerir; eski rotor ve seyir ışıkları yerinde kalır.
+    const chassis = d.children.find(o => o.material === chassisMat); if (chassis) d.remove(chassis);
+  } else if (u.type === 8) {
+    keepHitVolume(u.segments); u.segments.geometry = importedEnemies.templates.yilansegment.geometry;
+    u.segments.material = importedEnemies.material;
+    fitModelEye(u.eye, [0, 0.12, 0.58], [4.5, 0.7, 0.7]);
+  } else if (u.type === 9) {
+    u.legMesh.geometry = importedEnemies.templates.legs.geometry; u.legMesh.material = importedEnemies.legMaterial;
+    fitModelEye(u.eye, [0, 0.22 / 0.7, 0.84 / 1.7], [4.4 / 1.4, 0.8 / 0.7, 0.8 / 1.7]);
+  }
+  d.userData.importedModel = true;
+}
 const aimOrigin = new THREE.Vector3(), aimDir = new THREE.Vector3(), aimQ = new THREE.Quaternion();
 function drawAmmo(w) {
   const ctx = w.canvas.getContext('2d'), def = weaponTypes[w.index];
@@ -1255,7 +1491,7 @@ function spawnDrone(type=0){if(!Number.isInteger(type)||type<0||type>2)return nu
   const eye=new THREE.Mesh(eyeGeo,eyeMat);eye.position.set(0,-0.02,0.29);d.add(eye);const red=new THREE.Mesh(model[2],eyeMat),green=new THREE.Mesh(model[3],navGreen);d.add(red,green);
   const bar=new THREE.Mesh(barGeo,barBackMat),fill=new THREE.Mesh(barGeo,barMat);fill.position.z=0.003;bar.add(fill);scene.add(bar);
   const hp = def.hp * waveScale();
-  d.userData={type,hp,maxHp:hp,damage:damageScale(),cool:2+Math.random()*2,dir:Math.random()<0.5?1:-1,flash:0,burst:0,bar,fill,red,green,eye,altitude:spawnPoint.y};drones.push(d);scene.add(d);updateBar(d);drawHud();return d;
+  d.userData={type,hp,maxHp:hp,damage:damageScale(),cool:2+Math.random()*2,dir:Math.random()<0.5?1:-1,flash:0,burst:0,bar,fill,red,green,eye,altitude:spawnPoint.y};applyEnemyAsset(d);drones.push(d);scene.add(d);updateBar(d);drawHud();return d;
 }
 // Bütçe: 6 + 3w + ⌊w²/4⌋; can: 1 + 0,08(w−1); hasar: 1 + 0,04(w−1), en çok 2 kat (5 can tek vuruşta bitmesin).
 // Maliyetler: drone 2/2/6, Asker 3, Kalkanlı 5, Koşucu 2.
@@ -1404,7 +1640,7 @@ function spawnSpecialBoss(type) {
     const shell = new THREE.Mesh(orbGeo, orbMat); shell.scale.setScalar(2); shell.visible = false; scene.add(shell); d.userData.mortar = shell;
     eye.raycast = function(raycaster, hits) { if (d.userData.exposed) THREE.Mesh.prototype.raycast.call(this, raycaster, hits); };
   }
-  sampleBoss(path, 0, d.position, pathTangent); robots.push(d); drones.push(d); scene.add(d); d.updateMatrixWorld(true); drawHud(); return d;
+  applyEnemyAsset(d); sampleBoss(path, 0, d.position, pathTangent); robots.push(d); drones.push(d); scene.add(d); d.updateMatrixWorld(true); drawHud(); return d;
 }
 function updateSpecialBoss(d, dt) {
   const u = d.userData;
@@ -1504,7 +1740,7 @@ function spawnRobot(type = 'Asker') {
     const effect = new THREE.Mesh(carrier ? beamGeo : stompGeo, bossEffectMat);
     effect.visible = false; scene.add(effect); d.userData.effect = effect;
   }
-  robots.push(d); drones.push(d); scene.add(d); d.updateMatrixWorld(true); drawHud(); return d;
+  applyEnemyAsset(d); robots.push(d); drones.push(d); scene.add(d); d.updateMatrixWorld(true); drawHud(); return d;
 }
 function spawnBoss(kind = 'DEV ROBOT') {
   if (kind === 'mech') kind = 'DEV ROBOT';
@@ -2441,6 +2677,8 @@ addEventListener('keydown', e => {
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); resizePost(); });
 window.game = { renderDesktop, setQuality, setEnvironment, environment, updateAtmosphere, weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups, startWave, damageDrone, bossPath, effects:{shells, particles, smoke, decals, oil, debris} }; // test/hata ayıklama için
+modelAssets.ready = Promise.all([loadGunAssets(), loadEnemyAssets()]);
+window.game.modelAssets = modelAssets;
 </script>
 </body>
 </html>
