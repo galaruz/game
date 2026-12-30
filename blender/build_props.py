@@ -2,7 +2,7 @@
 
 blender --background --factory-startup --python blender/build_props.py --
   [--verify | --preview-only] [--round 1|2|3|4] [--clay-only]
-The existing GLB supplies the seven accepted meshes and their atlas region.
+Builds all ten props and their shared atlas from scratch.
 Previews and intermediate textures live exclusively in the system temp directory.
 """
 import argparse
@@ -158,7 +158,7 @@ def palette():
 
 
 def car_palette():
-    # Dedicated car finishes leave the seven accepted prop materials unchanged.
+    # Dedicated car finishes keep the other seven props' materials unchanged.
     for args in [('car_paint',(.12,.19,.24),.22,.55),('car_yellow',(.58,.43,.16),.27,.35),
                  ('car_rubber',(.034,.036,.038),.86,0),('car_glass',(.032,.052,.065),.12,.25),
                  ('car_rust',(.19,.075,.028),.87,.25),('car_lens',(.35,.40,.42),.10,.3,True),('car_alloy',(.64,.67,.69),.34,.72),('amber',(.62,.23,.025),.25,.2,True)]:
@@ -502,32 +502,7 @@ def device():
     except RuntimeError: scene.cycles.device='CPU'
 
 
-def accepted_props():
-    # Preserve accepted mesh/UV data and the lower 40% of every atlas channel.
-    d,blob=read_glb(); m=d['materials'][0]; p=m['pbrMetallicRoughness']
-    slots=[p['baseColorTexture'],m['normalTexture'],p['metallicRoughnessTexture'],m['emissiveTexture']]
-    images={}
-    for channel,slot in zip(['base','normal','orm','emissive'],slots):
-        im=d['images'][d['textures'][slot['index']]['source']]; v=d['bufferViews'][im['bufferView']]
-        path=TEMP/('accepted_'+channel+('.png' if im['mimeType']=='image/png' else '.jpg'))
-        path.write_bytes(blob[v.get('byteOffset',0):v.get('byteOffset',0)+v['byteLength']])
-        image=bpy.data.images.load(str(path),check_existing=False)
-        image.colorspace_settings.name='sRGB' if channel in ['base','emissive'] else 'Non-Color'
-        import numpy as np
-        pixels=np.empty(2048*2048*4,dtype=np.float32); image.pixels.foreach_get(pixels)
-        images[channel]=pixels[:820*2048*4].copy()
-    bpy.ops.import_scene.gltf(filepath=str(OUT))
-    group=bpy.data.node_groups.get('glTF Material Output')
-    if group: group.name='Accepted atlas settings'
-    objects=[]
-    for name in SPEC:
-        o=bpy.data.objects.get(name)
-        if name.startswith('car_'): bpy.data.objects.remove(o,do_unlink=True)
-        else: o.hide_render=True; objects.append(o)
-    return objects,images
-
-
-def bake(objects, accepted, old_pixels):
+def bake(objects):
     # Explicit rectangles reserve 60% for cars, 40% for seven smaller props.
     for i,o in enumerate(objects):
         select([o]); bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
@@ -569,7 +544,7 @@ def bake(objects, accepted, old_pixels):
         if channel=='normal':
             # Geometry carries the car curvature; packed tiny trim islands must not pollute paint normals.
             pixels.reshape(2048,2048,4)[820:]=(.5,.5,1,1)
-        pixels[:820*2048*4]=old_pixels[channel]; im.pixels.foreach_set(pixels)
+        im.pixels.foreach_set(pixels)
         if channel=='orm':
             # JPEG chroma subsampling couples AO into roughness and makes clean paint look dented.
             # shortcut: 4-bit roughness/metallic, increase precision if the atlas budget grows.
@@ -594,7 +569,7 @@ def bake(objects, accepted, old_pixels):
         else: l.new(tex.outputs[0],p.inputs['Emission Color']); p.inputs['Emission Strength'].default_value=1
     # Split by the spatial build offsets, keeping a single atlas material per node.
     objects=[]
-    for i,name in enumerate(list(SPEC)[:3]):
+    for i,name in enumerate(SPEC):
         data=low.data.copy(); o=bpy.data.objects.new(name,data); bpy.context.collection.objects.link(o)
         import bmesh
         bm=bmesh.new(); bm.from_mesh(data)
@@ -607,11 +582,7 @@ def bake(objects, accepted, old_pixels):
     bpy.data.objects.remove(low,do_unlink=True)
     # The joined object's name occupied one requested name while splitting.
     for o,name in zip(objects,SPEC): o.name=name
-    for o in accepted:
-        o.data.materials.clear(); o.data.materials.append(atlas)
-        for f in o.data.polygons: f.material_index=0
-        o.hide_render=False
-    return objects+accepted
+    return objects
 
 
 def read_glb():
@@ -769,11 +740,13 @@ def main():
     palette(); car_palette()
     if not args.preview_only:
         bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
-        accepted,old_pixels=accepted_props() if not args.clay_only else ([],{})
         objects=[]
-        for name in list(SPEC)[:3]: car(name); objects.append(join_prop(name))
+        builders={'lamp':lamp,'barrier':barrier,'crate':crate,'bin':bin_prop,'bench':bench,'hydrant':hydrant,'busstop':busstop}
+        for name in list(SPEC)[:3 if args.clay_only else 10]:
+            builders[name]() if name in builders else car(name)
+            objects.append(join_prop(name))
         if args.clay_only: previews(args.round,clay=True); return
-        objects=bake(objects,accepted,old_pixels); select(objects)
+        objects=bake(objects); select(objects)
         bpy.ops.export_scene.gltf(filepath=str(OUT),export_format='GLB',use_selection=True,
             export_yup=True,export_apply=True,export_animations=False,export_cameras=False,
             export_lights=False,export_extras=False,export_tangents=True,export_image_format='AUTO',
