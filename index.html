@@ -248,6 +248,8 @@ for(let i=0;i<fd.data.length;i+=4){const c=fd.data[i];fd.data[i]=fd.data[i+1]=fd
 frc.putImageData(fd,0,0);const facadeDetail=new THREE.CanvasTexture(facadeRough);
 const winTex=new THREE.CanvasTexture(winCanvas);winTex.colorSpace=THREE.SRGBColorSpace;
 const winEmission=new THREE.CanvasTexture(emissiveCanvas);winEmission.colorSpace=THREE.SRGBColorSpace;winEmission.wrapT=THREE.RepeatWrapping;
+// Blender sokak eşyaları yüklenince gizlenir; çarpışma ve mermi kutuları aynı kalır.
+const propFallback=[];
 const buildings=[],sidewalks=[],marks=[],poles=[],lamps=[],cars=[],cabins=[],wheels=[],barriers=[],crates=[];
 for(const x of [-30,-14,14,30])for(const z of [-30,-14,14,30]){const h=10+Math.random()*22;buildings.push([x,h/2,z,9,h,9]);sidewalks.push([x,0.12,z,11.5,0.25,11.5]);}
 const shopDoors = [];
@@ -282,11 +284,11 @@ const paintTexture = new THREE.CanvasTexture(paintCanvas); paintTexture.colorSpa
 for(const x of [-22,0,22])for(let z=-38;z<40;z+=5)marks.push([x,0.005,z,0.12,0.015,2],[z,0.005,x,2,0.015,0.12]);instances(new THREE.MeshStandardMaterial({map:paintTexture,roughness:0.65}),marks);
 for(const x of [-5,5,-23,23])for(const z of [-34,-18,8,28]){poles.push([x,2.3,z,0.12,4.6,0.12]);lamps.push([x,4.6,z,0.65,0.12,0.4]);}
 const lampMaterial=new THREE.MeshBasicMaterial({color:0xffd8a0});
-instances(mat(0x202735),poles);instances(lampMaterial,lamps);
+propFallback.push(instances(mat(0x202735),poles));instances(lampMaterial,lamps);
 const streetLights=[];
 for(const x of [-5,5]){const l=new THREE.PointLight(0xffc483,18,13,2);l.position.set(x,4.4,-5);scene.add(l);streetLights.push(l);}
 for(const [x,z] of [[3,-8],[-3,10],[22,4],[-22,-5],[3,26],[-3,-27]]){cars.push([x,0.55,z,1.9,0.85,4]);cabins.push([x,1.12,z,1.6,0.65,2]);for(const dx of [-0.98,0.98])for(const dz of [-1.2,1.2])wheels.push([x+dx,0.35,z+dz,0.22,0.65,0.65]);}
-instances(new THREE.MeshStandardMaterial({color:0x263b4b,normalMap:roadMaps[1],normalScale:new THREE.Vector2(0.12,0.12),metalness:0.65,roughness:0.27}),cars,true);
+propFallback.push(instances(new THREE.MeshStandardMaterial({color:0x263b4b,normalMap:roadMaps[1],normalScale:new THREE.Vector2(0.12,0.12),metalness:0.65,roughness:0.27}),cars,true));
 const carCabins=instances(new THREE.MeshStandardMaterial({color:0x152130,metalness:0.35,roughness:0.18}),cabins,true);
 carCabins.geometry=cityGeo.clone();
 const cabinVertices=carCabins.geometry.attributes.position;
@@ -304,8 +306,10 @@ const crateMesh=instances(new THREE.MeshStandardMaterial({color:0x88715a,map:pai
 const plankParts=[];
 for(let i=0;i<8;i++){const g=cityGeo.clone();g.scale(1,0.118,1);g.translate(0,-0.4375+i*0.125,0);plankParts.push(g);}
 crateMesh.geometry=mergeGeometries(plankParts);for(const g of plankParts)g.dispose();
-// Kenarlar, farlar ve seçilmiş rögarlar tek birleşik çizimde; siper kutuları değişmez.
+propFallback.push(carCabins,carWheels,barrierMesh,crateMesh);
+// Kenarlar ve farlar tek, rögarlar ayrı birleşik çizimde; siper kutuları değişmez.
 const surfaceParts=[];
+function surfaceMesh(){const m=new THREE.Mesh(mergeGeometries(surfaceParts),new THREE.MeshStandardMaterial({vertexColors:true,normalMap:roadMaps[1],roughness:0.65,metalness:0.35}));for(const g of surfaceParts)g.dispose();surfaceParts.length=0;scene.add(m);return m;}
 function surfacePart(g,color){const c=new THREE.Color(color),a=new Float32Array(g.attributes.position.count*3);for(let i=0;i<a.length;i+=3){a[i]=c.r;a[i+1]=c.g;a[i+2]=c.b;}g.setAttribute('color',new THREE.BufferAttribute(a,3));surfaceParts.push(g);}
 function surfaceBox(x,y,z,sx,sy,sz,color){const g=cityGeo.clone();g.scale(sx,sy,sz);g.translate(x,y,z);surfacePart(g,color);}
 for(const [x,y,z] of crates)for(const dx of [-0.77,0.77])for(const dz of [-0.77,0.77])surfaceBox(x+dx,y,z+dz,0.06,2.5,0.06,0x48535b);
@@ -314,8 +318,9 @@ for(const [x,,z] of cars){
   for(const dx of [-0.8,0.8])surfaceBox(x+dx,1.13,z,0.045,0.62,0.065,0x40535e);
   for(const dz of [-2,2])surfaceBox(x,0.32,z+dz,1.8,0.12,0.08,0x657078);
 }
+propFallback.push(surfaceMesh());
 for(const [x,z] of [[0,-10],[22,18],[-22,-29]]){const g=new THREE.CylinderGeometry(0.34,0.34,0.012,24);g.translate(x,roadHeight(x,z)+0.008,z);surfacePart(g,0x3b4349);for(let i=-2;i<=2;i++)surfaceBox(x+i*0.1,0.012,z,0.025,0.008,0.44,0x687078);}
-scene.add(new THREE.Mesh(mergeGeometries(surfaceParts),new THREE.MeshStandardMaterial({vertexColors:true,normalMap:roadMaps[1],roughness:0.65,metalness:0.35})));for(const g of surfaceParts)g.dispose();
+surfaceMesh();
 const scaffoldRows = [], warningRows = [];
 for (const [x, z] of [[0, 12], [22, -24], [-22, 25]]) {
   const height = 2.8;
@@ -333,7 +338,49 @@ for (const [x, z] of [[0, 12], [22, -24], [-22, 25]]) {
   );
   warningRows.push([x, height + 0.85, z - 1.51, 3, 0.1, 0.02]);
 }
-instances(new THREE.MeshStandardMaterial({color: 0x35454a, metalness: 0.65, roughness: 0.8}), scaffoldRows, true);
+// Çarpışma kutuları görünmez; üstlerine oluklu konteyner ve çelik basamaklar giydirilir.
+instances(mat(0x35454a), scaffoldRows, true).visible = false;
+const rustCanvas = Object.assign(document.createElement('canvas'), {width: 256, height: 256}), rustCtx = rustCanvas.getContext('2d');
+rustCtx.fillStyle = '#e4e4e0'; rustCtx.fillRect(0, 0, 256, 256);
+for (let i = 0; i < 520; i++) {
+  const drip = i % 4 === 0;
+  rustCtx.fillStyle = `rgba(${drip ? '104,58,30' : '70,66,60'},${0.05 + Math.random() * 0.22})`;
+  rustCtx.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * (drip ? 3 : 9), drip ? 14 + Math.random() * 60 : 1 + Math.random() * 6);
+}
+const rustTexture = new THREE.CanvasTexture(rustCanvas); rustTexture.colorSpace = THREE.SRGBColorSpace;
+rustTexture.wrapS = rustTexture.wrapT = THREE.RepeatWrapping; rustTexture.anisotropy = 4;
+const ribs = new THREE.Shape(); ribs.moveTo(-1.4, 0);
+for (let i = 0; i < 10; i++) { const u = -1.4 + i * 0.28; ribs.lineTo(u + 0.04, 0.07); ribs.lineTo(u + 0.14, 0.07); ribs.lineTo(u + 0.18, 0); ribs.lineTo(u + 0.28, 0); }
+ribs.lineTo(1.4, -0.04); ribs.lineTo(-1.4, -0.04); ribs.closePath();
+[[0, 12, 0x94604c], [22, -24, 0x47749a], [-22, 25, 0x5f8263]].forEach(([x, z, paint]) => {
+  const steel = 0x8b9296;
+  for (let side = 0; side < 4; side++) {
+    const wall = new THREE.ExtrudeGeometry(ribs, {depth: 2.56, bevelEnabled: false});
+    wall.rotateX(-Math.PI / 2); wall.translate(0, 0.12, -1.42); wall.rotateY(side * Math.PI / 2); wall.translate(x, 0, z);
+    surfacePart(wall, paint);
+  }
+  for (const dx of [-1.43, 1.43]) for (const dz of [-1.43, 1.43]) {
+    surfaceBox(x + dx, 1.4, z + dz, 0.14, 2.8, 0.14, paint);
+    for (const y of [0.08, 2.72]) surfaceBox(x + dx, y, z + dz, 0.17, 0.16, 0.17, steel);
+  }
+  for (const y of [0.07, 2.73]) for (const d of [-1.45, 1.45]) { surfaceBox(x, y, z + d, 2.8, 0.14, 0.1, paint); surfaceBox(x + d, y, z, 0.1, 0.14, 2.8, paint); }
+  surfaceBox(x, 2.79, z, 2.9, 0.03, 2.9, steel);
+  // Korkuluk: siper olduğu için dolu saç, üstünde boru ve dikmeler.
+  for (const [dx, dz, sx, sz] of [[-1.4, 0, 0.1, 2.9], [1.4, 0, 0.1, 2.9], [0, -1.4, 2.9, 0.1]]) {
+    surfaceBox(x + dx, 3.28, z + dz, sx, 0.9, sz, paint);
+    surfaceBox(x + dx, 3.75, z + dz, sx > 1 ? 3 : 0.2, 0.1, sz > 1 ? 3 : 0.2, steel);
+    for (const p of [-1.35, -0.45, 0.45, 1.35]) surfaceBox(x + dx + (sx > 1 ? p : 0), 3.25, z + dz + (sz > 1 ? p : 0), sx > 1 ? 0.07 : 0.18, 0.92, sz > 1 ? 0.07 : 0.18, steel);
+  }
+  for (let i = 1; i <= 6; i++) {
+    const top = i * 0.4, stepZ = z + 1.5 + (6.5 - i) * 0.7;
+    surfaceBox(x, top - 0.025, stepZ, 1.4, 0.05, 0.7, steel);
+    surfaceBox(x, top / 2 - 0.03, stepZ, 1.28, top - 0.06, 0.66, 0x596268);
+    for (const dx of [-0.67, 0.67]) { surfaceBox(x + dx, top - 0.12, stepZ, 0.06, 0.2, 0.7, paint); surfaceBox(x + dx, top / 2, stepZ + 0.3, 0.06, top, 0.06, paint); }
+  }
+});
+for (let i = 0; i < surfaceParts.length; i++) if (surfaceParts[i].index) surfaceParts[i] = surfaceParts[i].toNonIndexed();
+const platforms = surfaceMesh();
+platforms.material.map = rustTexture; platforms.material.metalness = 0.15; platforms.material.envMapIntensity = 2;
 instances(new THREE.MeshStandardMaterial({color: 0xd79b28, emissive: 0xffa020, emissiveIntensity: 0.6}), warningRows, true);
 for(const [x,z,color] of [[-14,-9.45,0xff168d],[14,9.45,0x16caff],[-30,25.45,0x963cff]])instances(new THREE.MeshBasicMaterial({color}),[[x,5,z,4,0.6,0.08]]);
 // Mağazalar ve sokak eşyaları: dört ek çizim, gerçek ışık yok.
@@ -393,18 +440,22 @@ for (const [x, , z] of buildings) {
     detailRows.push([x + side * 5.7, 0.19, z, 0.16, 0.32, 11.5, 0x8c969b], [x, 0.19, z + side * 5.7, 11.5, 0.32, 0.16, 0x8c969b]);
   }
 }
-for (const [x, z] of [[-8, -14], [8, 14], [-14, 8], [14, -8]]) {
-  shopRows.push([x, 0.7, z, 0.75, 1.1, 0.75, 0x355a50]);
-  detailRows.push([x, 1.28, z, 0.84, 0.1, 0.84, 0x1c3035], [x, 0.9, z + 0.38, 0.4, 0.18, 0.04, 0x101c26]);
-  shopRows.push([x + 1.8, 0.5, z, 2.1, 0.5, 0.7, 0x77614c], [x + 1.8, 0.95, z - 0.28, 2.1, 0.6, 0.15, 0x77614c]);
-  for (const dx of [1, 2.6]) detailRows.push([x + dx, 0.25, z, 0.12, 0.5, 0.6, 0x263a40]);
+const streetRows = [], streetDetails = [];
+// Çöp kutusu x, z ve bankın yönü; hepsi kaldırım kenarının dışında durur.
+const binSpots = [[-7.4, -14, 1], [7.4, 14, -1], [-14, 7.5, 1], [14, -7.5, 1]], hydrantSpots = [[-7, -21], [7, 21], [21, -7], [-21, 7]];
+for (const [x, z, side] of binSpots) {
+  const bench = x + side * 1.8;
+  streetRows.push([x, 0.7, z, 0.75, 1.1, 0.75, 0x355a50]);
+  streetDetails.push([x, 1.28, z, 0.84, 0.1, 0.84, 0x1c3035], [x, 0.9, z + 0.38, 0.4, 0.18, 0.04, 0x101c26]);
+  streetRows.push([bench, 0.5, z, 2.1, 0.5, 0.7, 0x77614c], [bench, 0.95, z - 0.28, 2.1, 0.6, 0.15, 0x77614c]);
+  for (const dx of [-0.8, 0.8]) streetDetails.push([bench + dx, 0.25, z, 0.12, 0.5, 0.6, 0x263a40]);
 }
-for (const [x, z] of [[-7, -21], [7, 21], [21, -7], [-21, 7]]) {
-  shopRows.push([x, 0.45, z, 0.35, 0.8, 0.35, 0xa33e30]);
-  detailRows.push([x, 0.84, z, 0.45, 0.12, 0.45, 0xca723d], [x, 0.53, z, 0.65, 0.16, 0.18, 0xca723d]);
+for (const [x, z] of hydrantSpots) {
+  streetRows.push([x, 0.45, z, 0.35, 0.8, 0.35, 0xa33e30]);
+  streetDetails.push([x, 0.84, z, 0.45, 0.12, 0.45, 0xca723d], [x, 0.53, z, 0.65, 0.16, 0.18, 0xca723d]);
 }
-for (const x of [6.5, 10.5]) shopRows.push([x, 1.55, -24, 0.12, 3.1, 0.12, 0x334b50]);
-shopRows.push([8.5, 3.1, -24, 4.4, 0.16, 1.8, 0x334b50], [8.5, 1.4, -24.7, 4, 2.6, 0.12, 0x334b50], [8.5, 0.5, -24.2, 3.2, 0.6, 0.6, 0x77614c]);
+for (const x of [6.5, 10.5]) streetRows.push([x, 1.55, -24, 0.12, 3.1, 0.12, 0x334b50]);
+streetRows.push([8.5, 3.1, -24, 4.4, 0.16, 1.8, 0x334b50], [8.5, 1.4, -24.7, 4, 2.6, 0.12, 0x334b50], [8.5, 0.5, -24.2, 3.2, 0.6, 0.6, 0x77614c]);
 lightRows.push([8.5, 2.9, -24, 3.5, 0.04, 0.2, 0xffd8a0]);
 function coloredCity(rows, material, solid) {
   if(solid)material.onBeforeCompile=shader=>{
@@ -418,8 +469,10 @@ function coloredCity(rows, material, solid) {
   for (let i = 0; i < rows.length; i++) mesh.setColorAt(i, color.setHex(rows[i][6]));
   return mesh;
 }
-coloredCity(shopRows, new THREE.MeshStandardMaterial({color: 0xffffff, emissive: 0x34302a, emissiveIntensity: 0.28, roughness: 0.85}), true);
+const shopMaterial = new THREE.MeshStandardMaterial({color: 0xffffff, emissive: 0x34302a, emissiveIntensity: 0.28, roughness: 0.85});
+coloredCity(shopRows, shopMaterial, true);
 coloredCity(detailRows, mat(0xffffff), false);
+propFallback.push(coloredCity(streetRows, shopMaterial, true), coloredCity(streetDetails, mat(0xffffff), false));
 coloredCity(lightRows, new THREE.MeshBasicMaterial({color: 0xffffff}), false);
 const shopTexture = new THREE.CanvasTexture(shopAtlas); shopTexture.colorSpace = THREE.SRGBColorSpace;
 scene.add(new THREE.Mesh(mergeGeometries(signParts), new THREE.MeshBasicMaterial({map: shopTexture})));
@@ -1061,7 +1114,7 @@ function makeGun() {
 }
 const weapons = [makeGun(), makeGun()], controllers = [];
 // GLB hazırlığı sahneden bağımsızdır; yalnızca derlenmiş, eksiksiz paketler takılır.
-const modelAssets = {guns:'loading', enemies:'loading'};
+const modelAssets = {guns:'loading', enemies:'loading', props:'loading'};
 let importedEnemies = null;
 let modelLoadWarned = false;
 function warnModelFallback(error) {
@@ -1272,6 +1325,40 @@ async function loadEnemyAssets() {
     for (const g of geometries) g.dispose(); material?.dispose(); legMaterial?.dispose();
     modelAssets.enemies = 'fallback'; warnModelFallback(error);
   } finally { if (source) disposeModelSource(source, modelAssets.enemies === 'ready'); }
+}
+async function loadPropAssets() {
+  let source, material; const meshes = [];
+  try {
+    source = (await new GLTFLoader().loadAsync('./assets/props.glb')).scene;
+    material = atlasMaterial(source).clone(); material.envMapIntensity = 2;
+    // Gölge haritası yok; koyu boya ve metal gecede siyah lekeye dönmesin.
+    material.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <map_fragment>', '#include <map_fragment>\n diffuseColor.rgb = pow(diffuseColor.rgb, vec3(0.7));')
+        .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor *= 0.5;')
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * vec3(0.05, 0.06, 0.08);');
+    };
+    // Model önü -Z; karşı şeritteki arabalar ters bakar.
+    const car = i => [cars[i][0], cars[i][2], cars[i][0] < 0 ? Math.PI : 0], spot = r => [r[0], r[2], 0];
+    const layout = {
+      car_sedan:[car(0), car(3)], car_taxi:[car(1), car(4)], car_wreck:[car(2), car(5)],
+      lamp:poles.map(spot), barrier:barriers.map(spot), crate:crates.map((r, i) => [r[0], r[2], i * Math.PI / 2]),
+      bin:binSpots.map(([x, z]) => [x, z, 0]), bench:binSpots.map(([x, z, side]) => [x + side * 1.8, z, 0]),
+      hydrant:hydrantSpots.map(([x, z]) => [x, z, 0]), busstop:[[8.5, -24, 0]]
+    };
+    for (const [name, spots] of Object.entries(layout)) {
+      const node = modelNode(source, name); if (!node.isMesh) throw new Error('Tek parça değil: ' + name);
+      const mesh = new THREE.InstancedMesh(node.geometry, material, spots.length);
+      spots.forEach(([x, z, turn], i) => mesh.setMatrixAt(i, cityMatrix.makeRotationY(turn).setPosition(x, 0, z)));
+      meshes.push(mesh);
+    }
+    await warmModels(meshes); scene.add(...meshes);
+    for (const mesh of propFallback) mesh.visible = false;
+    modelAssets.props = 'ready';
+  } catch (error) {
+    if (source) disposeModelSource(source); material?.dispose();
+    modelAssets.props = 'fallback'; warnModelFallback(error);
+  }
 }
 function applyEnemyAsset(d) {
   if (!importedEnemies) return;
@@ -2693,7 +2780,7 @@ addEventListener('keydown', e => {
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); resizePost(); });
 window.game = { renderDesktop, setQuality, setEnvironment, environment, updateAtmosphere, weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups, startWave, damageDrone, bossPath, effects:{shells, particles, smoke, decals, oil, debris} }; // test/hata ayıklama için
-modelAssets.ready = Promise.all([loadGunAssets(), loadEnemyAssets()]);
+modelAssets.ready = Promise.all([loadGunAssets(), loadEnemyAssets(), loadPropAssets()]);
 window.game.modelAssets = modelAssets;
 </script>
 </body>

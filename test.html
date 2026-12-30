@@ -27,7 +27,7 @@ async function run() {
   const alone = kind => { g.restart(); g.player.position.set(0, 0, 6); step(1); const d = g.spawnRobot(kind); g.state.pending = 0; return d; };
   const side = new V(4, 0, 0), above = new V(0, 4, 0), front = new V(0, 0, 4), back = new V(0, 0, -4);
 
-  check('modeller yüklendi', [g.modelAssets.guns, g.modelAssets.enemies], ['ready', 'ready']);
+  check('modeller yüklendi', [g.modelAssets.guns, g.modelAssets.enemies, g.modelAssets.props], ['ready', 'ready', 'ready']);
   // Bütün bosslar farklı yerlerden doğabilmeli; doğamazsa dalga kilitlenir.
   for (const kind of ['DEV ROBOT', 'ANA GEMİ', 'ÇELİK YILAN', 'ÖRÜMCEK TANK']) {
     const spawned = [[0, 0], [-14, -11], [36, 36], [0, -37]].map(([x, z]) => { g.restart(); g.player.position.set(x, 0, z); step(1); return !!g.spawnBoss(kind); });
