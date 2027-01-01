@@ -14,7 +14,7 @@ function check(name, actual, expected) {
 }
 async function run() {
   while (!frame.contentWindow.game?.modelAssets) await new Promise(r => setTimeout(r, 50));
-  const g = frame.contentWindow.game; await g.modelAssets.ready;
+  const g = frame.contentWindow.game; await g.modelAssets.ready; g.renderer.setAnimationLoop(null);
   const V = g.camera.position.constructor, M = g.camera.matrixWorld.constructor;
   const savedBest = localStorage.getItem('droneSavunmasiRekor');
   const step = n => { for (let i = 0; i < n; i++) { g.state.hp = 99; g.scene.updateMatrixWorld(); g.update(1 / 60); g.updateAtmosphere(1 / 60); } };
@@ -24,7 +24,7 @@ async function run() {
     d.userData.hp = 1e6; const origin = target.clone().add(offset);
     g.fire(origin, target.clone().sub(origin).normalize(), null, 0); return Math.round(1e6 - d.userData.hp);
   };
-  const alone = kind => { g.restart(); g.player.position.set(0, 0, 6); step(1); const d = g.spawnRobot(kind); g.state.pending = 0; return d; };
+  const alone = kind => { g.restart(); g.state.wavePause=1e6; g.player.position.set(0, 0, 6); step(1); const d = g.spawnRobot(kind); g.state.pending = 0; return d; };
   const side = new V(4, 0, 0), above = new V(0, 4, 0), front = new V(0, 0, 4), back = new V(0, 0, -4);
 
   check('modeller yüklendi', [g.modelAssets.guns, g.modelAssets.enemies, g.modelAssets.props], ['ready', 'ready', 'ready']);
@@ -58,11 +58,69 @@ async function run() {
   g.restart(); g.player.position.set(0, 0, 0);
   for (const wave of [5, 10, 15, 20, 25, 40]) {
     g.state.wave = wave - 1; g.startWave(); let frames = 0;
-    while ((g.state.pending > 0 || g.drones.length) && frames++ < 6000) {
+    while ((g.state.pending > 0 || g.drones.length || g.zombies.length || g.stalkers.length || g.civilians.some(c=>c.userData.infected)) && frames++ < 6000) {
       step(1); if (frames % 30 === 0) for (const d of [...g.drones]) g.damageDrone(d, d.userData.boss ? d.userData.maxHp / 6 : 1e5);
+      if(frames%30===0)for(const d of [...g.zombies,...g.stalkers])g.damageCreature(d,1e5);
     }
     check(`dalga ${wave} bitiyor`, g.state.pending + g.drones.length, 0);
   }
+  const savedHorror=localStorage.getItem('istilaKorku');g.setHorror(false);
+  const reset=()=>{g.restart();g.state.wavePause=1e6;g.player.position.set(0,0,0);g.camera.rotation.set(0,0,0);g.scene.updateMatrixWorld();g.readHead();};
+  const creatureStep=n=>{for(let i=0;i<n;i++){g.state.t+=1/60;g.readHead();g.updateCreatures(1/60);}};
+  check('yaratık paketi veya yedek hazır', ['ready','fallback'].includes(g.modelAssets.creatures), true);
+  check('gövde havuzu hazır',g.creaturePool.every(d=>g.modelAssets.creatures==='ready'?!!d.userData.mixer&&!d.userData.fallback.visible:!!d.userData.fallback.geometry),true);
+  check('sessiz URL',g.silent,true);
+  reset();let c=g.spawnCreature(0,0,-4),z=g.spawnCreature(1,0,-6);const before=c.position.distanceTo(z.position);creatureStep(20);
+  check('sivil tehditten kaçıyor',c.position.distanceTo(z.position)>before,true);
+  // Güvenli oyuncu yanında sekiz saniye, kapı aranmadan da kurtarır.
+  reset();c=g.spawnCreature(0,0,-2);creatureStep(490);
+  check('oyuncu yanında KURTARILDI',[g.civilians.length,g.state.score,g.horror.notice],[0,50,'KURTARILDI']);
+  reset();const door=g.shopDoors[0],safe=g.navFree(door.x,door.z+4),cx=safe%g.navSize-39,cz=Math.floor(safe/g.navSize)-39;
+  c=g.spawnCreature(0,cx,cz);c.userData.mode='panic';creatureStep(900);
+  check('sivil yol alanıyla sığınağa ulaşır',[g.civilians.length,g.state.score],[0,50]);
+  reset();c=g.spawnCreature(0,0,-4);z=g.spawnCreature(1,0,-4.6);creatureStep(1);
+  check('zombi sivili yakalıyor',[c.userData.mode,c.userData.infected],['fall',true]);creatureStep(250);
+  check('dört saniye sonra zombi',[g.civilians.length,g.zombies.length],[0,2]);
+  reset();z=g.spawnCreature(1,0,-4);
+  check('zombi gerçek mermi gövde/kafa',[shoot(z,new V(0,z.userData.height*0.5,-4),front),shoot(z,new V(0,z.userData.height*0.88,-4),front)],[1,2]);
+  if(g.modelAssets.creatures==='ready'){reset();z=g.spawnCreature(1,0,-6);creatureStep(1);const walk=z.userData.actions.walk;z.userData.rage=5;creatureStep(12);
+    check('GLB hız ölçeği ve yumuşak geçiş',[Math.abs(z.userData.actions.run.getEffectiveTimeScale()-z.userData.speed/z.userData.run)<1e-5,walk.getEffectiveWeight()<0.1,z.userData.actions.run.getEffectiveWeight()>0.9],[true,true,true]);}
+  reset();c=g.spawnCreature(0,0,-4);shoot(c,new V(0,1,-4),front);
+  check('sivile ateş ceza ve düşme',[g.state.score,c.userData.mode],[-30,'fall']);
+  reset();z=g.spawnCreature(1,0,-4);g.creatureBlast(new V(0,0.8,-4),3,4);
+  check('patlama yaratığa işler',z.userData.hp<=0,true);
+  reset();const s=g.spawnCreature(2,0,-6),still=s.position.clone();creatureStep(50);
+  check('izlenen stalker donuyor',s.position.distanceToSquared(still)<1e-8,true);creatureStep(45);
+  check('stalker bakıştan sonra saldırıyor',s.position.distanceToSquared(still)>0.1,true);
+  reset();g.setHorror(true);g.state.t=60;const scare=g.triggerJumpscare('turn');
+  check('jumpscare güvenli mesafede',!!scare&&Math.hypot(scare.position.x,scare.position.z)>=1&&Math.hypot(scare.position.x,scare.position.z)<=2,true);
+  check('tek jumpscare',g.triggerJumpscare('shop')===null,true);creatureStep(160);
+  check('45 saniyelik bekleme',g.triggerJumpscare('alley')===null,true);g.state.t=106;
+  check('bekleme sonrası jumpscare',!!g.triggerJumpscare('shop'),true);g.setHorror(false);g.state.t=200;
+  check('korku kapalı',[g.triggerJumpscare('turn'),g.lurkers.length],[null,0]);
+  g.setHorror(true);g.horror.lastScare=-45;g.state.t=300;
+  check('bağlam olmadan jumpscare yok',g.triggerJumpscare('timer')===null,true);g.setHorror(false);
+  check('menü korku seçeneği',g.menuPick(6,0)&&g.horror.enabled,true);g.menuPick(6,0);
+  reset();g.state.wave=3;g.startWave();let hordeSteps=0,maxHorde=0;
+  while((g.state.pending||g.drones.length||g.zombies.length||g.stalkers.length||g.civilians.some(c=>c.userData.infected))&&hordeSteps++<6000){step(1);maxHorde=Math.max(maxHorde,g.zombies.length);
+    if(hordeSteps%300===0){for(const d of [...g.drones])g.damageDrone(d,1e5);for(const d of [...g.zombies,...g.stalkers])g.damageCreature(d,1e5);}}
+  check('sürü dalgası biter',[g.state.horde,g.state.pending+g.drones.length+g.zombies.length+g.stalkers.length,maxHorde>1],[true,0,true]);
+  reset();g.setQuality(0,true);for(let i=0;i<8;i++)g.spawnCreature(0);for(let i=0;i<14;i++)g.spawnCreature(1);
+  check('düşük kalite nüfus sınırı',[g.civilians.length,g.zombies.length],[4,8]);
+  reset();g.setQuality(1,true);g.state.wavePause=1e6;
+  for(let i=0;i<8;i++)g.spawnCreature(0);for(let i=0;i<14;i++)g.spawnCreature(1);g.spawnCreature(2);g.spawnCreature(3);
+  check('tam nüfus',[g.civilians.length,g.zombies.length,g.stalkers.length,g.lurkers.length],[8,14,1,1]);
+  // Nüfus ölçüm boyunca korunur; kurtarılan/ölen yerler aynı havuzdan doldurulur.
+  let elapsed=0,creatureElapsed=0;for(let i=0;i<600;i++){for(const d of g.creaturePool)if(d.userData.active){d.userData.hp=d.userData.maxHp;d.userData.cool=5;d.userData.rescue=0;d.userData.infected=false;if(d.userData.mode==='die'||d.userData.mode==='fall')d.userData.mode='';}
+    for(let k=0;k<4;k++)while([g.civilians,g.zombies,g.stalkers,g.lurkers][k].length<[8,14,1,1][k])if(!g.spawnCreature(k))break;
+    const t=performance.now();g.state.hp=99;g.update(1/60);elapsed+=performance.now()-t;
+    const t2=performance.now();g.updateCreatures(0);creatureElapsed+=performance.now()-t2;
+  }
+  const average=elapsed/600;lines.push(`ÖLÇÜM  600 tam nüfus update: ${average.toFixed(3)} ms; ek yaratık geçişi: ${(creatureElapsed/600).toFixed(3)} ms`);
+  check('600 güncelleme ortalama <3 ms',average<3,true);
+  check('sessiz yol AudioContext açmadı',g.audioActive(),false);
+  g.restart();check('restart bütün listeleri temizler',[g.civilians.length,g.zombies.length,g.stalkers.length,g.lurkers.length,g.drones.length,g.orbs.length,g.robots.length,g.creaturePool.some(d=>d.userData.active)],[0,0,0,0,0,0,0,false]);
+  if(savedHorror===null)localStorage.removeItem('istilaKorku');else localStorage.setItem('istilaKorku',savedHorror);
   if (savedBest === null) localStorage.removeItem('droneSavunmasiRekor'); else localStorage.setItem('droneSavunmasiRekor', savedBest);
 }
 try { await run(); } catch (error) { failed++; lines.push('HATA  ' + error.stack); }

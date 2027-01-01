@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Drone Savunması VR</title>
+<title>Uzaylı İstilası VR</title>
 <style>
   body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
   #info { position: absolute; top: 10px; left: 10px; color: #fff; background: #0008; padding: 6px 10px; border-radius: 6px; }
@@ -28,6 +28,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -49,6 +50,7 @@ function showVrHint() {
   const hint = document.createElement('div');
   hint.style.cssText = 'position:absolute;bottom:70px;left:50%;transform:translateX(-50%);max-width:90%;color:#fff;background:#000c;padding:10px 14px;border-radius:8px;font-size:14px;text-align:center';
   hint.textContent = 'Bu tarayıcıda VR yok (masaüstü modunda oynuyorsun). VR için: Quest 3\'te Tarayıcı uygulamasını aç, bu adrese git ve "ENTER VR"a bas. Bilgisayardan VR için Quest Link açık olmalı ve Chrome/Edge kullanılmalı.';
+  hint.textContent += ' Sivilleri koru, kapılara kaçmalarına yardım et. K veya silah menüsü: korkuyu kapat.';
   document.body.append(hint);
 }
 if (!navigator.xr) showVrHint();
@@ -808,11 +810,11 @@ function updateMovement(dt) {
 // ---------- ses (dosyasız, WebAudio) ----------
 let audio;
 const silent = new URLSearchParams(location.search).has('sessiz');
-function beep(freq, dur, type = 'square', vol = 0.15, slide = 0.3) {
+function beep(freq, dur, type = 'square', vol = 0.15, slide = 0.3, delay = 0) {
   if (silent) return;
   audio ??= new AudioContext();
   if (audio.state === 'suspended') audio.resume();
-  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + delay;
   o.type = type;
   o.frequency.setValueAtTime(freq, t);
   o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
@@ -1127,7 +1129,7 @@ function makeGun() {
 }
 const weapons = [makeGun(), makeGun()], controllers = [];
 // GLB hazırlığı sahneden bağımsızdır; yalnızca derlenmiş, eksiksiz paketler takılır.
-const modelAssets = {guns:'loading', enemies:'loading', props:'loading'};
+const modelAssets = {guns:'loading', enemies:'loading', props:'loading', creatures:'loading'};
 let importedEnemies = null;
 let modelLoadWarned = false;
 function warnModelFallback(error) {
@@ -1599,14 +1601,15 @@ function spawnDrone(type=0){if(!Number.isInteger(type)||type<0||type>2)return nu
   const hp = def.hp * waveScale();
   d.userData={type,hp,maxHp:hp,damage:damageScale(),cool:2+Math.random()*2,dir:Math.random()<0.5?1:-1,flash:0,burst:0,bar,fill,red,green,eye,altitude:spawnPoint.y};applyEnemyAsset(d);drones.push(d);scene.add(d);updateBar(d);drawHud();return d;
 }
-// Bütçe: 6 + 3w + ⌊w²/4⌋; can: 1 + 0,08(w−1); hasar: 1 + 0,04(w−1), en çok 2 kat (5 can tek vuruşta bitmesin).
+// Bütçe: ilk iki dalga 6/8, sonra en çok 110; can ve hasar eski eğride.
 // Maliyetler: drone 2/2/6, Asker 3, Kalkanlı 5, Koşucu 2.
 // Açılış dalgaları: 1/2/3/1/3/2; doğum aralığı: max(0,22; 0,9−0,035w).
 // Boss: 5 DEV ROBOT, 10 ANA GEMİ, 15 ÇELİK YILAN, 20 ÖRÜMCEK TANK; sonra her 5 dalgada 2–3 farklı boss.
-function waveBudget(w) { return 6 + 3 * w + Math.floor(w * w / 4); }
+function waveBudget(w) { return w < 3 ? 4 + 2 * w : Math.min(110, 6 + 3 * w + Math.floor(w * w / 4)); }
 function waveScale() { return 1 + 0.08 * Math.max(0, state.wave - 1); }
 function damageScale() { return Math.min(2, 1 + 0.04 * Math.max(0, state.wave - 1)); }
-const waveCosts = [2, 2, 6, 3, 5, 2], waveUnlock = [1, 2, 3, 1, 3, 2];
+const waveCosts = [2, 2, 6, 3, 5, 2], waveUnlock = [1, 2, 6, 3, 4, 6];
+const alienTitles=['Gözcü Vızıldayan','İğne Avcısı','Kovan Taşıyıcı','Kovan Muhafızı','Kabuklu İstilacı','Diken Koşucu','TİTAN İSTİLACI','KOVAN ANA GEMİSİ','BOŞLUK SOLUCANI','YUMURTA KRALİÇESİ'];
 const wavePlan = [], bossPlan = [];
 const robotForward = new THREE.Vector3(), robotNext = new THREE.Vector3(), robotMuzzle = new THREE.Vector3();
 function robotBlocked(x, z, radius, height) {
@@ -1873,6 +1876,7 @@ function robotStep(d, dx, dz) {
 function robotShot(d, rocket = false) {
   robotMuzzle.set(0.47, -0.02, 0.76).applyMatrix4(d.matrixWorld);
   if (coverHit(robotMuzzle, head) !== Infinity || orbs.length >= 40) return;
+  horror.fight=state.t;
   const o = new THREE.Mesh(orbGeo, orbMat); o.position.copy(robotMuzzle);
   o.scale.setScalar(rocket ? 2.3 : 0.9);
   o.userData = {vel:new THREE.Vector3().subVectors(head, o.position).setLength(rocket ? 2.5 : 5),
@@ -1982,6 +1986,7 @@ function remove(list, obj) {
 }
 function launchOrb(d) {
   if (orbs.length >= 40) return;
+  horror.fight=state.t;
   orbTarget.copy(head);
   if (state.wave >= 3) {
     aimLead.copy(headVelocity).multiplyScalar(d.position.distanceTo(head) / 4).clampLength(0, 2);
@@ -2116,6 +2121,7 @@ const blastLight=new THREE.PointLight(0xff9e40,0,9,2);scene.add(blastLight);let 
 const previous=new THREE.Vector3(),impact=new THREE.Vector3();
 function damageDrone(d, damage) {
   if (state.over || d.userData.hp <= 0) return;
+  horror.fight=state.t;
   const u = d.userData;
   u.hp -= damage; u.flash = 0.1; u.stagger = 0.22; updateBar(d);
   emit(particles, d.position, 0xffcc66, 5, 2, 0.3);
@@ -2149,6 +2155,7 @@ function landingHeight(position, fromY) {
 }
 function explodeWreck(d) {
   explosionEffect(d.position);
+  creatureBlast(d.position, 3, 2);
   emit(particles, d.position, 0xffa43b, 24, 6, 0.8, 1.5);
   blastLight.position.copy(d.position); blastTime = 0.12;
   beep(65, 0.25, 'sawtooth', 0.08);
@@ -2173,12 +2180,14 @@ function updateWrecks(dt) {
 }
 function explode(g){readHead();explosionEffect(g.position);emit(particles,g.position,0xffa43b,36,9,0.85,2);blastLight.position.copy(g.position);blastTime=0.12;
   for(let i=drones.length-1;i>=0;i--){const d=drones[i],r=d.position.distanceTo(g.position);if(r<3)damageDrone(d,4*(1-r/3));}
+  creatureBlast(g.position,3,4);
   if(g.position.distanceToSquared(head)<4)hurt(g.position);beep(65,0.4,'sawtooth',0.18);remove(grenades,g);
 }
 function launchGrenade(origin,dir){if(grenades.length>=8)explode(grenades[0]);const g=new THREE.Mesh(grenadeGeo,grenadeMat);g.position.copy(origin);g.userData={vel:dir.clone().normalize().multiplyScalar(13),life:2};grenades.push(g);scene.add(g);}
 function updateGrenades(dt){blastTime=Math.max(0,blastTime-dt);blastLight.intensity=blastTime*260;
   for(let i=grenades.length-1;i>=0;i--){const g=grenades[i];previous.copy(g.position);g.userData.vel.y-=9.8*dt;g.position.addScaledVector(g.userData.vel,dt);
     let t=coverHit(previous,g.position,0.09);if(g.position.y<0.09)t=Math.min(t,(previous.y-0.09)/(previous.y-g.position.y));
+    creatureTo.subVectors(g.position,previous);const travel=creatureTo.length();if(travel>0){creatureTo.divideScalar(travel);for(const list of creatureLists)for(const d of list){const hit=creatureHit(d,previous,creatureTo,travel);if(hit)t=Math.min(t,hit.distance/travel);}}
     for(let j=0;j<drones.length;j++){const d=drones[j],r=0.65*d.scale.x;v.subVectors(g.position,previous);const len=v.lengthSq(),f=len?Math.max(0,Math.min(1,impact.subVectors(d.position,previous).dot(v)/len)):0;impact.copy(previous).addScaledVector(v,f);if(impact.distanceToSquared(d.position)<r*r)t=Math.min(t,f);}
     for(let j=orbs.length-1;j>=0;j--){v.subVectors(g.position,previous);const len=v.lengthSq(),f=len?Math.max(0,Math.min(1,impact.subVectors(orbs[j].position,previous).dot(v)/len)):0;impact.copy(previous).addScaledVector(v,f);if(impact.distanceToSquared(orbs[j].position)<0.05){t=Math.min(t,f);remove(orbs,orbs[j]);}}
     if(t!==Infinity||(g.userData.life-=dt)<=0){if(t!==Infinity)g.position.lerpVectors(previous,g.position,Math.max(0,t));explode(g);}
@@ -2317,6 +2326,8 @@ function fire(origin, dir, gamepad, hand = 0, weapon) {
   if (w.ammo[w.index] === 0) { beep(90, 0.025, 'square', 0.06, 0.7); w.cooldown = 0.2; reload(hand); return false; }
   if (w.reload > 0) return false;
   w.ammo[w.index]--; w.cooldown = def.cooldown + (w.held && weaponTypes[w.index].auto ? Math.min(0, w.cooldown) : 0);
+  horror.fight=state.t;horror.tension=Math.max(0,horror.tension-0.12);
+  for(const d of zombies){creatureTo.subVectors(d.position,origin);const along=Math.max(0,creatureTo.dot(dir));creatureTo.addScaledVector(dir,-along);if(creatureTo.lengthSq()<9)d.userData.rage=5;}
   w.recoil = 0.12; w.flashTime = 0.045; w.cycle = 0.001; w.roll = (Math.random() - 0.5) * 0.07;
   w.flash.position.z = def.muzzle; w.light.position.z = def.muzzle; w.flash.visible = true; w.light.intensity = 2;
   beep(w.index === 2 ? 160 : 900, w.index === 2 ? 0.16 : 0.06, 'square', 0.12);
@@ -2335,7 +2346,8 @@ function fire(origin, dir, gamepad, hand = 0, weapon) {
     ray.set(origin,shotDir);ray.far=80;hits.length=0;
     ray.intersectObjects(drones,false,hits);
     for (let j = 0; j < drones.length; j++) ray.intersectObject(drones[j].userData.eye, false, hits);
-    ray.intersectObjects(orbs,false,hits);ray.intersectObjects(solids,false,hits);hits.sort(nearerHit);
+    ray.intersectObjects(orbs,false,hits);ray.intersectObjects(solids,false,hits);
+    for(const list of creatureLists)for(const d of list){const hit=creatureHit(d,origin,shotDir);if(hit)hits.push(hit);}hits.sort(nearerHit);
     shotEnd.copy(origin).addScaledVector(shotDir,80);let pierced=0;
     for(let j=0;j<hits.length;j++){const hit=hits[j],o=hit.object.geometry===eyeGeo?hit.object.parent:hit.object;let duplicate=false;
       for(let k=0;k<j;k++){
@@ -2344,6 +2356,7 @@ function fire(origin, dir, gamepad, hand = 0, weapon) {
       }if(duplicate)continue;
       shotEnd.copy(hit.point);emit(particles,hit.point,0xffcc66,3,3,0.25,0.35);
       if(solids.includes(o)){surfaceImpact(hit);break;}if(orbs.includes(o)){remove(orbs,o);addScore(5);break;}
+      if(o.userData.active){damageCreature(o,def.damage,hit.critical);if(++pierced>=(def.pierce||1))break;shotEnd.copy(origin).addScaledVector(shotDir,80);}
       if(drones.includes(o)){
         const critical = hit.object === o.userData.eye;
         if (critical) showCritical(hit.point);
@@ -2368,13 +2381,18 @@ function addScore(n) {
 }
 function hurt(source, damage = 1) {
   if (state.over) return;
+  horror.fight=state.t;horror.tension=Math.max(0,horror.tension-0.1);
   if (source) showDirection(source);
-  state.hp = Math.max(0, state.hp - damage); hurtFlash.material.opacity = 0.5; beep(120, 0.4, 'sawtooth', 0.2, 0.5);
+  state.hp = Math.max(0, state.hp - damage); hurtFlash.material.opacity = 0.3; beep(120, 0.4, 'sawtooth', 0.2, 0.5);
   if (state.hp <= 0) { state.over = true; for (const w of weapons) w.held = false; }
   drawHud();
 }
 function restart() {
   setEnvironment(0);
+  for(const list of creatureLists)while(list.length)releaseCreature(list[list.length-1]);
+  if(horror.flash)hemisphere.intensity=horror.flashBase;
+  Object.assign(horror,{tension:0,fight:0,lastScare:-45,lastSoft:-15,lastBeat:0,lastDrone:0,nextContext:0,context:'',lastDoor:-1,lastAlley:0,flash:0,notice:'',noticeUntil:0});horror.lastView.set(0,0,-1);
+  navRead=navWrite=navNext=0;huntField.fill(-1);
   while (drones.length) remove(drones, drones[drones.length - 1]);
   while (orbs.length) remove(orbs, orbs[orbs.length - 1]);
   while(grenades.length)remove(grenades,grenades[grenades.length-1]);
@@ -2394,7 +2412,7 @@ function restart() {
     updatePool(pool, 0.01);
   }
   tracerPositions.fill(0); tracerLife.fill(0); tracerGeo.attributes.position.needsUpdate = true;
-  Object.assign(state, { score: 0, hp: 5, t: 0, spawn: 0, over: false, wave: 0, wavePause: 0, pending: 0, waveSpawned: 0, newRecord: false });
+  Object.assign(state, { score: 0, hp: 5, t: 0, spawn: 0, over: false, wave: 0, wavePause: 0, pending: 0, waveSpawned: 0, newRecord: false, horde:false });
   wavePlan.length = bossPlan.length = 0; state.bossWarning = 0; state.bossTitle = '';
   for (const w of weapons) {
     for(let i=0;i<weaponTypes.length;i++)w.ammo[i]=weaponTypes[i].mag; w.reload = w.cooldown = w.recoil = w.flashTime = 0; w.held = false;
@@ -2407,23 +2425,226 @@ function restart() {
 function startWave() {
   state.wave++; state.waveSpawned = 0; state.spawn = 0;
   wavePlan.length = bossPlan.length = 0;
+  state.horde=state.wave>=4&&state.wave%4===0;
+  const civilianCount=creatureCap(0);for(let i=civilians.length;i<civilianCount;i++)spawnCreature(0);
   let budget = waveBudget(state.wave), index = 0;
   while (budget >= 2) {
-    let type = waveEnemy(state.wave, index++);
-    if (waveCosts[type] > budget) type = 0;
-    wavePlan.push(type); budget -= waveCosts[type];
+    let type = state.horde||index%3!==2?10:waveEnemy(state.wave,index);
+    if(state.wave===1&&index===2)type=0;
+    if(state.wave>=3&&state.wave%3===0&&index===0)type=11;
+    if(state.wave===4&&index===1)type=4;if(state.wave===6&&index===1)type=2;
+    index++;const cost=type===10?2:type===11?6:waveCosts[type];if(cost>budget)type=10;
+    wavePlan.push(type); budget -= type===10?2:cost;
   }
+  if(state.wave===1){state.bossTitle='UZAYLI İSTİLASI';state.bossWarning=state.t+6;}
   if (state.wave % 5 === 0) {
     const count = state.wave <= 20 ? 1 : Math.min(3, 2 + Math.floor((state.wave - 25) / 15));
     for (let i = 0; i < count; i++) bossPlan.push(6 + ((state.wave / 5 - 1 + i) % 4));
-    state.bossTitle = 'BOSS: ' + bossPlan.map(type => enemyTypes[type].name).join(' / ');
+    state.bossTitle = 'İSTİLA LİDERİ: ' + bossPlan.map(type => alienTitles[type]).join(' / ');
     state.bossWarning = state.t + 5;
   }
   state.pending = wavePlan.length + bossPlan.length; drawHud();
 }
 function waveEnemy(wave, index) {
   const type = (index * 5 + wave) % 6;
-  return wave >= waveUnlock[type] ? type : index % 2 ? 3 : 0;
+  return wave >= waveUnlock[type] ? type : 0;
+}
+
+// ---------- istila: sabit gövde havuzu, ortak yol alanı ----------
+const civilians=[],zombies=[],stalkers=[],lurkers=[],creatureLists=[civilians,zombies,stalkers,lurkers],creaturePool=[];
+const creatureNames=['civA','civB','civC','zombieA','zombieB','stalker','lurker'];
+const creatureClips=[['idle_scared','run','cower','fall'],['idle','walk','run','attack','die'],['idle','walk','run','attack','die'],['idle','run','leap','attack','die']];
+const creatureMaterials=[0x728ea5,0x637653,0x362b46,0x443b51].map(c=>readableModel(new THREE.MeshStandardMaterial({color:c,roughness:0.85,emissive:0x18202a})));
+function creatureGeometry(){const pieces=[],pivots=[[0,0.95,0],[0,1.55,0],[-0.14,0.7,0],[0.14,0.7,0],[-0.3,1.3,0],[0.3,1.3,0]];
+  const add=(g,x,y,z,bone)=>{g.translate(x,y,z);const n=g.attributes.position.count,indices=new Uint16Array(n*4),weights=new Float32Array(n*4);
+    for(let i=0;i<n;i++){indices[i*4]=bone;weights[i*4]=1;}g.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(indices,4));g.setAttribute('skinWeight',new THREE.Float32BufferAttribute(weights,4));pieces.push(g);};
+  add(new THREE.CapsuleGeometry(0.24,0.43,4,8),0,1.05,0,0);add(new THREE.SphereGeometry(0.21,10,8),0,1.55,0,1);
+  for(let i=0;i<2;i++){const x=i?1:-1;add(new THREE.CapsuleGeometry(0.095,0.48,4,8),x*0.14,0.4,0,2+i);add(new THREE.CapsuleGeometry(0.075,0.44,4,8),x*0.32,1,0.03,4+i);}
+  const geometry=mergeGeometries(pieces);for(const g of pieces)g.dispose();return {geometry,pivots};
+}
+const creatureFallback=creatureGeometry();
+for(let kind=0;kind<4;kind++)for(let i=0;i<[8,14,1,1][kind];i++){
+  const d=new THREE.Group(),visual=new THREE.Group(),mesh=new THREE.SkinnedMesh(creatureFallback.geometry,creatureMaterials[kind]);
+  const bones=creatureFallback.pivots.map(p=>{const b=new THREE.Bone();b.position.fromArray(p);mesh.add(b);return b;});mesh.bind(new THREE.Skeleton(bones));setModelPivots(mesh,bones.map(b=>b.position));
+  // Uzun kollar ve çökük omuzlar; kan yerine okunaklı siluet.
+  if(kind>=2)visual.scale.set(0.8,1.3,0.8);visual.add(mesh);d.add(visual);d.visible=false;scene.add(d);
+  d.userData={kind,name:creatureNames[kind===0?i%3:kind===1?3+i%2:kind+3],active:false,hp:0,maxHp:0,visual,fallback:mesh,bones,mixer:null,actions:null,clip:'',animTime:0,
+    mode:'',age:0,fall:0,infected:false,rage:0,cool:0,watch:0,charge:0,rescue:0,stuck:0,lastX:0,lastZ:0,speed:0,think:0,hideX:0,hideZ:0,hidden:false,height:kind>=2?2.29:1.76,walk:kind===0?1.2:0.65,run:kind===0?3.5:kind===1?2.7:6,
+    headHit:{distance:0,point:new THREE.Vector3(),object:d,critical:true},bodyHit:{distance:0,point:new THREE.Vector3(),object:d,critical:false}};
+  creaturePool.push(d);
+}
+async function loadCreatureAssets(){let source,material;const built=[],samples=[];
+  try{
+    const gltf=await new GLTFLoader().loadAsync('./assets/creatures.glb');source=gltf.scene;
+    material=readableModel(atlasMaterial(source).clone());material.emissive.setHex(0x303642);
+    const templates={};
+    for(let i=0;i<creatureNames.length;i++){
+      const name=creatureNames[i],root=modelNode(source,name),kind=i<3?0:i<5?1:i-3,speed=root.userData.speed;let skins=0;
+      root.traverse(o=>{if(o.isSkinnedMesh){skins++;if(!o.skeleton.bones.length)throw new Error('İskelet eksik: '+name);}});
+      if(skins!==1||!speed||!Number.isFinite(speed.walk)||speed.walk<=0||!Number.isFinite(speed.run)||speed.run<=0)throw new Error('Yaratık sözleşmesi geçersiz: '+name);
+      const clips={};for(const clip of creatureClips[kind]){clips[clip]=gltf.animations.find(c=>c.name===name+'_'+clip);if(!clips[clip])throw new Error('Klip eksik: '+name+'_'+clip);}
+      templates[name]={root,speed,clips};
+    }
+    for(const d of creaturePool){const t=templates[d.userData.name],root=cloneSkeleton(t.root),mixer=new THREE.AnimationMixer(root),actions={};
+      root.position.set(0,0,0);root.updateMatrixWorld(true);const bounds=new THREE.Box3().setFromObject(root),height=bounds.max.y*d.userData.visual.scale.y;
+      if(!Number.isFinite(height)||height<0.5||height>4)throw new Error('Yaratık boyutu geçersiz: '+d.userData.name);
+      root.traverse(o=>{if(o.isMesh)o.material=material;});for(const key in t.clips){const a=mixer.clipAction(t.clips[key]);if(['fall','die','leap'].includes(key)){a.setLoop(THREE.LoopOnce,1);a.clampWhenFinished=true;}actions[key]=a;}
+      built.push({d,root,mixer,actions,speed:t.speed,height});
+    }
+    for(const t of Object.values(templates)){const sample=cloneSkeleton(t.root);sample.traverse(o=>{if(o.isSkinnedMesh){o.material=material;samples.push(o);}});}
+    await warmModels(samples);
+    for(const b of built){const u=b.d.userData;u.visual.add(b.root);u.fallback.visible=false;u.mixer=b.mixer;u.actions=b.actions;u.walk=b.speed.walk;u.run=b.speed.run;u.height=b.height;u.clip='';}
+    modelAssets.creatures='ready';
+  }catch(error){for(const b of built){b.mixer.stopAllAction();b.root.traverse(o=>o.skeleton?.dispose());}material?.dispose();if(source)disposeModelSource(source);modelAssets.creatures='fallback';warnModelFallback(error);
+  }finally{for(const mesh of samples)mesh.skeleton.dispose();}
+}
+// Bir metrelik, dört komşulu alan; kapı kaynakları statik, av alanı karelere bölünür.
+const navSize=79,navCount=navSize*navSize,navBlocked=new Uint8Array(navCount),shelterField=new Int16Array(navCount),huntField=new Int16Array(navCount),navQueue=new Int16Array(navCount);
+const navDx=[-1,1,0,0],navDz=[0,0,-1,1],creatureFrom=new THREE.Vector3(),creatureTo=new THREE.Vector3(),creatureView=new THREE.Vector3();
+let navRead=0,navWrite=0,navNext=0;
+function navIndex(x,z){const ix=Math.round(x)+39,iz=Math.round(z)+39;return ix<0||ix>=navSize||iz<0||iz>=navSize?-1:iz*navSize+ix;}
+function navFree(x,z){let best=-1,dist=Infinity;const cx=Math.round(x),cz=Math.round(z);
+  for(let dz=-3;dz<=3;dz++)for(let dx=-3;dx<=3;dx++){const n=navIndex(cx+dx,cz+dz),r=(cx+dx-x)**2+(cz+dz-z)**2;if(n>=0&&!navBlocked[n]&&r<dist){dist=r;best=n;}}return best;
+}
+function navSeed(field,n){if(n>=0&&field[n]!==0){field[n]=0;navQueue[navWrite++]=n;}}
+function navExpand(field,limit){let count=0;
+  while(navRead<navWrite&&count++<limit){const n=navQueue[navRead++],x=n%navSize,z=(n/navSize)|0;
+    for(let i=0;i<4;i++){const nx=x+navDx[i],nz=z+navDz[i],next=n+navDx[i]+navDz[i]*navSize;
+      if(nx<0||nx>=navSize||nz<0||nz>=navSize||navBlocked[next]||field[next]>=0)continue;field[next]=field[n]+1;navQueue[navWrite++]=next;}
+  }
+}
+for(const b of covers){if(b.max.y<0.18||b.min.y>1.8)continue;
+  for(let z=Math.max(-39,Math.ceil(b.min.z-0.34));z<=Math.min(39,Math.floor(b.max.z+0.34));z++)for(let x=Math.max(-39,Math.ceil(b.min.x-0.34));x<=Math.min(39,Math.floor(b.max.x+0.34));x++)navBlocked[navIndex(x,z)]=1;
+}
+shelterField.fill(-1);for(const door of shopDoors)navSeed(shelterField,navFree(door.x,door.z));navExpand(shelterField,navCount);huntField.fill(-1);navRead=navWrite=0;
+function creatureCap(kind){return kind===0?(renderer.xr.isPresenting||quality===0?4:8):kind===1?(renderer.xr.isPresenting||quality===0?8:14):1;}
+function spawnCreature(kind=1,x,z){if(!Number.isInteger(kind)||kind<0||kind>3||creatureLists[kind].length>=creatureCap(kind))return null;
+  let d=null;for(const b of creaturePool)if(b.userData.kind===kind&&!b.userData.active){d=b;break;}if(!d)return null;
+  if(x===undefined||z===undefined){readHead();let n=-1;
+    for(let i=0;i<40;i++){const group=kind===1&&zombies.length&&i<20&&zombies[zombies.length-1].position.distanceToSquared(head)>64,anchor=group?zombies[zombies.length-1].position:head;
+      const a=Math.random()*Math.PI*2,r=group?2+Math.random()*2:kind===0?7+Math.random()*8:14+Math.random()*12;n=navFree(anchor.x+Math.sin(a)*r,anchor.z+Math.cos(a)*r);if(n>=0&&shelterField[n]>=0)break;}
+    if(n<0||shelterField[n]<0)return null;x=n%navSize-39;z=((n/navSize)|0)-39;
+  }
+  if(!Number.isFinite(x)||!Number.isFinite(z)||Math.abs(x)>39||Math.abs(z)>39||robotBlocked(x,z,0.28,1.8))return null;
+  const u=d.userData;u.active=true;u.hp=u.maxHp=kind===0?1:kind===1?3:kind===2?12:2;u.mode='';u.age=u.fall=u.rage=u.cool=u.watch=u.charge=u.rescue=u.stuck=u.speed=u.animTime=u.think=0;u.hidden=u.infected=false;u.lastX=x;u.lastZ=z;u.clip='';
+  u.mixer?.stopAllAction();u.visual.rotation.set(0,0,0);u.visual.position.set(0,0,0);d.position.set(x,0,z);d.rotation.set(0,0,0);d.visible=true;creatureLists[kind].push(d);return d;
+}
+function releaseCreature(d){const u=d.userData;if(!u.active)return;const list=creatureLists[u.kind];list.splice(list.indexOf(d),1);u.active=false;d.visible=false;u.mixer?.stopAllAction();drawHud();}
+function infectedCivilian(c){return c.userData.infected;}
+function creatureAnimate(d,clip,speed,dt,visible){const u=d.userData;u.speed=speed;
+  u.visual.position.y=clip==='leap'?Math.sin(Math.min(1,u.age/0.65)*Math.PI)*0.5:0;
+  if(u.actions){const next=u.actions[clip];if(next&&clip!==u.clip){const old=u.actions[u.clip];next.reset().setEffectiveWeight(1).play();if(old)old.crossFadeTo(next,0.18,false);u.clip=clip;}
+    const action=u.actions[u.clip];if(action)action.timeScale=speed>0?Math.max(0.15,speed/(clip==='run'?u.run:u.walk)):1;
+    u.animTime+=dt;if(visible&&(d.position.distanceToSquared(head)<225||u.animTime>0.12)){u.mixer.update(u.animTime);u.animTime=0;}else if(u.animTime>0.3)u.animTime=0.3;
+  }else if(visible){const b=u.bones,phase=state.t*(speed>1.5?11:5)+d.id,a=speed>0?Math.sin(phase)*Math.min(0.65,speed*0.26):0;
+    b[2].rotation.x=a;b[3].rotation.x=-a;b[4].rotation.x=u.kind===1?-1+a*0.2:-a;b[5].rotation.x=u.kind===1?-1-a*0.2:a;
+    b[0].rotation.z=Math.sin(phase*0.5)*0.025;b[1].rotation.x=u.kind>=2?-0.2:0.08;u.visual.rotation.x=clip==='fall'||clip==='die'?-Math.min(Math.PI/2,u.fall*4):clip==='cower'?0.55:0;
+  }
+}
+function fallCivilian(d,infected=false){const u=d.userData;if(u.mode==='fall')return;u.mode='fall';u.fall=0;u.infected=infected;u.hp=0;}
+function damageCreature(d,damage,critical=false){const u=d.userData;if(!u.active||u.hp<=0||state.over)return 0;const amount=damage*(critical?2:1);u.hp-=amount;u.rage=5;horror.fight=state.t;
+  if(u.kind===0){addScore(-30);fallCivilian(d);}
+  else if(u.hp<=0){u.mode='die';u.fall=0;addScore(u.kind===2?120:15);}if(critical)showCritical(d.position);return amount;
+}
+function creatureBlast(pos,radius,damage){for(const list of creatureLists)for(let i=list.length-1;i>=0;i--){const d=list[i],r=Math.hypot(d.position.x-pos.x,d.position.y+0.8-pos.y,d.position.z-pos.z);if(r<radius)damageCreature(d,damage*(1-r/radius));}}
+function sphereDistance(origin,dir,x,y,z,r){const dx=origin.x-x,dy=origin.y-y,dz=origin.z-z,b=dx*dir.x+dy*dir.y+dz*dir.z,c=dx*dx+dy*dy+dz*dz-r*r,h=b*b-c;if(h<0)return Infinity;return c<0?0:-b-Math.sqrt(h);}
+function creatureHit(d,origin,dir,max=80){const u=d.userData;if(!u.active||u.hp<=0)return null;const p=d.position;
+  const h=sphereDistance(origin,dir,p.x,p.y+u.height*0.88,p.z,0.23),low=p.y+u.height*0.34,high=p.y+u.height*0.67;
+  let t=Math.min(sphereDistance(origin,dir,p.x,low,p.z,0.29),sphereDistance(origin,dir,p.x,high,p.z,0.29));
+  const dx=origin.x-p.x,dz=origin.z-p.z,a=dir.x*dir.x+dir.z*dir.z,b=dx*dir.x+dz*dir.z,c=dx*dx+dz*dz-0.29*0.29,disc=b*b-a*c;
+  if(a>1e-8&&disc>=0){const k=(-b-Math.sqrt(disc))/a,y=origin.y+dir.y*k;if(k>=0&&y>=low&&y<=high)t=Math.min(t,k);}
+  const critical=h>=0&&h<=t,dist=critical?h:t;if(dist<0||dist>max||!Number.isFinite(dist))return null;
+  const hit=critical?u.headHit:u.bodyHit;hit.distance=dist;hit.point.copy(origin).addScaledVector(dir,dist);return hit;
+}
+function creatureMove(d,x,z,speed,dt){x=Math.max(-39,Math.min(39,x));z=Math.max(-39,Math.min(39,z));const p=d.position,dx=x-p.x,dz=z-p.z,r=Math.hypot(dx,dz);if(r<0.06)return 0;
+  const step=Math.min(r,speed*dt),nx=p.x+dx/r*step,nz=p.z+dz/r*step;creatureFrom.set(p.x,0.7,p.z);creatureTo.set(nx,0.7,nz);
+  if(coverHit(creatureFrom,creatureTo,0.29)!==Infinity)return 0;p.x=nx;p.z=nz;d.rotation.y=Math.atan2(dx,dz);return speed;
+}
+function creatureRoute(d,field,threat){const p=d.position,n=navIndex(p.x,p.z);let best=-1,value=Infinity;
+  if(n>=0){const ix=n%navSize,iz=(n/navSize)|0;for(let i=0;i<5;i++){const x=ix+(i<4?navDx[i]:0),z=iz+(i<4?navDz[i]:0),k=z*navSize+x;
+      if(x<0||x>=navSize||z<0||z>=navSize||navBlocked[k]||field[k]<0)continue;let score=field[k];
+      if(threat){const r=Math.hypot(x-39-threat.x,z-39-threat.z);score+=Math.max(0,9-r)*5;}if(score<value){value=score;best=k;}}
+  }
+  if(best>=0)creatureTo.set(best%navSize-39,0,((best/navSize)|0)-39);else creatureTo.set(head.x,0,head.z);return best;
+}
+const horror={enabled:true,tension:0,fight:0,lastScare:-45,lastSoft:-15,lastBeat:0,lastDrone:0,nextContext:0,context:'',lastDoor:-1,lastAlley:0,lastView:new THREE.Vector3(0,0,-1),flash:0,flashBase:0,notice:'',noticeUntil:0};
+try{horror.enabled=localStorage.getItem('istilaKorku')!=='0';}catch{}
+function setHorror(value){horror.enabled=!!value;try{localStorage.setItem('istilaKorku',value?'1':'0');}catch{}if(!value){while(lurkers.length)releaseCreature(lurkers[0]);horror.tension=0;if(horror.flash){hemisphere.intensity=horror.flashBase;horror.flash=0;}}horror.notice='Korku: '+(value?'açık':'kapalı');horror.noticeUntil=state.t+2;if(menuOpen)drawMenu();drawHud();return horror.enabled;}
+function scareContext(){let door=-1;for(let i=0;i<shopDoors.length;i++)if(Math.hypot(head.x-shopDoors[i].x,head.z-shopDoors[i].z)<1.8){door=i;break;}
+  const entered=door>=0&&door!==horror.lastDoor;horror.lastDoor=door;
+  const turn=creatureView.dot(horror.lastView)<-0.3&&state.t-horror.fight>12;horror.lastView.lerp(creatureView,0.16).normalize();
+  const alley=Math.floor((head.z+40)/12),passed=alley!==horror.lastAlley&&Math.abs(head.x)>9;horror.lastAlley=alley;
+  return entered?'shop':turn?'turn':passed?'alley':'';
+}
+function triggerJumpscare(context){if(!horror.enabled||!['shop','turn','alley'].includes(context)||state.t-horror.lastScare<45||lurkers.length)return null;
+  readHead();creatureView.set(0,0,-1).applyQuaternion(headQ);creatureView.y=0;creatureView.normalize();
+  for(let i=0;i<6;i++){const side=i%2?1:-1,forward=i<2?1.5:0.65,x=head.x+creatureView.x*forward+creatureView.z*side*(i<2?0.35:1.45),z=head.z+creatureView.z*forward-creatureView.x*side*(i<2?0.35:1.45);
+    creatureFrom.set(x,1,z);if(creatureFrom.distanceToSquared(head)<1||robotBlocked(x,z,0.3,2.3)||coverHit(head,creatureFrom,0.2)!==Infinity)continue;
+    const d=spawnCreature(3,x,z);if(!d)return null;d.userData.mode='leap';d.userData.charge=context==='shop'&&Math.random()<0.35?1:0;
+    horror.lastScare=state.t;horror.context=context;hurtFlash.material.opacity=Math.max(hurtFlash.material.opacity,0.24);beep(180,0.35,'sawtooth',0.09,0.12);return d;
+  }return null;
+}
+function softScare(context){if(!horror.enabled||!context||state.t-horror.lastSoft<15)return;horror.lastSoft=state.t;
+  const kind=(Math.random()*4)|0;if(kind===0){horror.flashBase=hemisphere.intensity;hemisphere.intensity*=0.55;horror.flash=0.6;}
+  else if(kind===1)beep(1300,1.1,'sine',0.025,0.18);
+  else if(kind===2){for(let i=0;i<3;i++)beep(85+i*9,0.14,'triangle',0.025,0.6,i*0.19);}
+  else if(!lurkers.length){const x=head.x+creatureView.z*9+creatureView.x*10,z=head.z-creatureView.x*9+creatureView.z*10,d=spawnCreature(3,x,z);if(d){d.userData.mode='shadow';d.userData.age=1;}}
+}
+function updateCreatures(dt){creatureView.set(0,0,-1).applyQuaternion(headQ);creatureView.y=0;creatureView.normalize();
+  for(let k=0;k<2;k++)while(creatureLists[k].length>creatureCap(k))releaseCreature(creatureLists[k][creatureLists[k].length-1]);
+  if(navRead>=navWrite&&state.t>=navNext){huntField.fill(-1);navRead=navWrite=0;navSeed(huntField,navFree(head.x,head.z));for(const c of civilians)if(c.userData.hp>0)navSeed(huntField,navFree(c.position.x,c.position.z));navNext=state.t+0.3;}
+  navExpand(huntField,480);
+  const quiet=state.t-horror.fight;horror.tension=THREE.MathUtils.clamp(horror.tension+dt*(quiet>10?0.015:-0.12),0,1);
+  if(horror.flash>0){horror.flash-=dt;if(horror.flash<=0)hemisphere.intensity=horror.flashBase;}
+  if(horror.enabled){if(state.t>=horror.nextContext){horror.nextContext=state.t+0.2;const context=scareContext();if(context){if(horror.tension>0.3)triggerJumpscare(context);softScare(context);}}
+    if(!silent&&horror.tension>0.25&&state.t-horror.lastDrone>4){horror.lastDrone=state.t;beep(42,3.5,'sine',horror.tension*0.025,0.92);}
+    if(!silent&&horror.tension>0.5&&state.t-horror.lastBeat>1.1-horror.tension*0.4){horror.lastBeat=state.t;beep(62,0.16,'sine',0.045,0.55);}
+  }
+  for(const list of creatureLists)for(let i=list.length-1;i>=0;i--){const d=list[i],u=d.userData,p=d.position;u.age+=dt;u.rage=Math.max(0,u.rage-dt);u.cool=Math.max(0,u.cool-dt);
+    const dx=p.x-head.x,dz=p.z-head.z,dist=Math.hypot(dx,dz),facing=(dx*creatureView.x+dz*creatureView.z)/Math.max(0.01,dist),visible=dist<38&&facing> -0.25;
+    d.visible=dist<48&&(visible||dist<3);let speed=0,clip=u.kind===0?'cower':'idle';
+    if(u.mode==='fall'||u.mode==='die'){u.fall+=dt;creatureAnimate(d,u.kind===0?'fall':'die',0,dt,visible);
+      if(u.fall>=(u.infected?4:1.5)){if(u.infected&&!spawnCreature(1,p.x,p.z))continue;releaseCreature(d);}continue;
+    }
+    if(u.kind===0){let threat=null,nearest=Infinity;
+      for(let k=1;k<3;k++)for(const enemy of creatureLists[k])if(enemy.userData.hp>0){const r=p.distanceToSquared(enemy.position);if(r<nearest){nearest=r;threat=enemy.position;}}
+      for(const enemy of drones){const r=p.distanceToSquared(enemy.position);if(r<nearest){nearest=r;threat=enemy.position;}}
+      u.rescue=dist<4&&nearest>16?u.rescue+dt:0;
+      const node=navIndex(p.x,p.z),atSource=node>=0&&shelterField[node]===0&&Math.hypot(p.x-Math.round(p.x),p.z-Math.round(p.z))<0.15;
+      // Basamak dar ise kapının önündeki erişilebilir eşik de sığınaktır.
+      let atDoor=false;for(const door of shopDoors)if(Math.hypot(p.x-door.x,p.z-door.z)<(atSource?3.5:1.3)){
+        creatureFrom.set(p.x,1.2,p.z);creatureTo.set(door.x,1.2,door.z);if(coverHit(creatureFrom,creatureTo)===Infinity){atDoor=true;break;}}
+      if(atDoor||u.rescue>8){addScore(50);horror.notice='KURTARILDI';horror.noticeUntil=state.t+2;releaseCreature(d);continue;}
+      if(nearest<196||u.mode==='panic'){u.mode='panic';creatureRoute(d,shelterField,threat);const x=creatureTo.x,z=creatureTo.z;speed=creatureMove(d,x,z,3.3,dt);clip='run';}
+      else if(node>=0&&shelterField[node]===0){u.mode='panic';}else clip=nearest<400?'cower':'idle_scared';
+    }else if(u.kind===3){clip=u.age<0.65&&u.mode!=='shadow'?'leap':'run';
+      if(u.age>0.65){speed=creatureMove(d,p.x+dx/Math.max(dist,0.1)*4,p.z+dz/Math.max(dist,0.1)*4,5,dt);if(u.charge&&u.age<0.7&&dist<2.5&&coverHit(head,p)===Infinity){hurt(p,0.25);u.charge=0;}}
+      if(u.age>2.5){releaseCreature(d);continue;}
+    }else{let target=null,targetDist=dist;for(const c of civilians)if(c.userData.hp>0){const r=Math.hypot(p.x-c.position.x,p.z-c.position.z);if(r<targetDist){targetDist=r;target=c;}}
+      const watched=u.kind===2&&dist<25&&facing>0.72;
+      let seen=false;if(watched){creatureTo.set(p.x,1.5,p.z);seen=coverHit(head,creatureTo)===Infinity;}
+      if(seen&&u.charge<=0){u.watch+=dt;if(u.watch>1.4)u.charge=4;}
+      else{u.watch=0;if(u.charge>0)u.charge-=dt;
+        if(targetDist<0.95&&u.cool<=0){creatureFrom.set(p.x,0.9,p.z);creatureTo.copy(target?target.position:head);creatureTo.y=0.9;
+          if(coverHit(creatureFrom,creatureTo)===Infinity){if(target)fallCivilian(target,u.kind===1);else hurt(p,u.kind===2?1:0.5);u.cool=1.4;clip='attack';horror.fight=state.t;}
+        }else if(targetDist>0.75){const sprint=u.kind===2?u.charge>0:targetDist<4||u.rage>0;speed=sprint?(u.kind===2?5.5:2.6):u.kind===2?2.8:0.65;
+          const goal=target?target.position:head;creatureFrom.set(p.x,0.8,p.z);creatureTo.set(goal.x,0.8,goal.z);
+          if(coverHit(creatureFrom,creatureTo,0.3)!==Infinity){creatureRoute(d,huntField,null);}else creatureTo.copy(goal);
+          if(u.kind===2&&u.charge<=0){u.think-=dt;if(u.think<=0){u.think=0.5;u.hidden=false;let best=Infinity;
+              for(const box of covers){if(box.max.y<1.4||box.min.y>1)continue;let x=(box.min.x+box.max.x)*0.5,z=(box.min.z+box.max.z)*0.5;const bx=x-head.x,bz=z-head.z;
+                if(Math.abs(bx)>Math.abs(bz))x=bx>0?box.max.x+0.65:box.min.x-0.65;else z=bz>0?box.max.z+0.65:box.min.z-0.65;
+                const r=Math.hypot(x-p.x,z-p.z);if(r>8||r>=best||Math.hypot(x-head.x,z-head.z)>dist+2||robotBlocked(x,z,0.3,2))continue;best=r;u.hidden=true;u.hideX=x;u.hideZ=z;}}
+            if(u.hidden)creatureTo.set(u.hideX,0,u.hideZ);
+          }
+          const x=creatureTo.x,z=creatureTo.z;speed=creatureMove(d,x,z,speed,dt);clip=sprint?'run':'walk';
+        }
+      }
+      if(u.cool>1.05)clip='attack';
+    }
+    if(u.age>1&&u.watch===0&&u.mode!=='fall'&&u.kind<3){const moved=Math.hypot(p.x-u.lastX,p.z-u.lastZ);u.stuck=moved<0.001&&u.kind>0?u.stuck+dt:0;u.lastX=p.x;u.lastZ=p.z;
+      if(u.stuck>10){const n=navFree(head.x+6,head.z+6);if(n>=0)p.set(n%navSize-39,0,((n/navSize)|0)-39);u.stuck=0;}}
+    creatureAnimate(d,clip,speed,dt,visible);
+  }
 }
 
 // ---------- HUD ----------
@@ -2435,17 +2656,17 @@ hud.position.set(0,2.15,-2.5);hud.scale.setScalar(0.6);player.add(hud);
 function drawHud() {
   hctx.clearRect(0, 0, 768, 192); hctx.fillStyle = '#000a'; hctx.fillRect(0, 0, 768, 192);
   hctx.fillStyle = '#fff'; hctx.font = 'bold 32px sans-serif'; hctx.textAlign = 'center';
-  hctx.fillText(`DALGA ${Math.max(1, state.wave)}  Kalan ${state.pending + drones.length}  Skor ${state.score}  Rekor ${state.best}  Can ${Math.ceil(state.hp)}`, 384, 42, 740);
+  hctx.fillText(`${state.horde?'SÜRÜ':'İSTİLA'} ${Math.max(1, state.wave)}  Kalan ${state.pending + drones.length + zombies.length + stalkers.length}  Skor ${state.score}  Rekor ${state.best}  Can ${Math.ceil(state.hp)}`, 384, 42, 740);
   hctx.font = state.bossWarning > state.t ? 'bold 36px sans-serif' : '26px sans-serif'; hctx.fillStyle = '#ffcc44';
   hctx.fillText(state.over ? `${state.newRecord ? 'YENİ REKOR! ' : ''}OYUN BİTTİ - yeniden başlamak için ateş et` : state.wavePause > 0 ?
-    'Yeni dalga hazırlanıyor…' : state.bossWarning > state.t ? state.bossTitle : 'Robotların başını hedefle; kalkanı yandan aş!', 384, 88);
+    'Yeni istila hazırlanıyor…' : state.bossWarning > state.t ? state.bossTitle : horror.noticeUntil>state.t?horror.notice:'Sivilleri kapılara götür! Kafa zayıf nokta. K: korku', 384, 88);
   let bossRow = 0;
   for (let i = 0; i < robots.length; i++) if (robots[i].userData.boss) {
     const u = robots[i].userData, y = 112 + bossRow++ * 26;
     hctx.fillStyle = '#522'; hctx.fillRect(300, y, 410, 17);
     hctx.fillStyle = '#ff5533'; hctx.fillRect(300, y, 410 * Math.max(0, u.hp) / u.maxHp, 17);
     hctx.fillStyle = '#fff'; hctx.font = '17px sans-serif'; hctx.textAlign = 'left';
-    hctx.fillText(enemyTypes[u.type].name, 65, y + 14); hctx.textAlign = 'center';
+    hctx.fillText(alienTitles[u.type], 65, y + 14); hctx.textAlign = 'center';
   }
   hudTex.needsUpdate = true;
 }
@@ -2519,19 +2740,20 @@ function update(dt) {
   hurtFlash.material.opacity = Math.max(hurtFlash.material.opacity - dt, 0); updateWeapons(dt);
   if (state.over) return;
   state.t += dt;
+  updateCreatures(dt);
   if (state.bossWarning && state.bossWarning <= state.t) { state.bossWarning = 0; drawHud(); }
   const viewCamera = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
   viewCamera.getWorldPosition(head); viewCamera.getWorldQuaternion(headQ);
   if (state.wavePause > 0) {
     state.wavePause = Math.max(0, state.wavePause - dt); if (state.wavePause === 0) startWave();
-  } else if (state.pending === 0 && drones.length === 0) {
+  } else if (state.pending === 0 && drones.length === 0 && zombies.length === 0 && stalkers.length === 0 && !civilians.some(infectedCivilian)) {
     if (state.wave > 0 && state.wave % 3 === 0) state.hp = Math.min(5, state.hp + 1);
     while (orbs.length) remove(orbs, orbs[orbs.length - 1]);
     if (state.wave === 0) startWave(); else { state.wavePause = 4; drawHud(); }
   }
   if (state.pending > 0 && (state.spawn -= dt) <= 0 && drones.length < 12) {
     const type = bossPlan.length ? bossPlan[0] : wavePlan[state.waveSpawned];
-    const enemy = type >= 3 ? spawnRobot(type) : spawnDrone(type);
+    const enemy = type===10?spawnCreature(1):type===11?spawnCreature(2):type >= 3 ? spawnRobot(type) : spawnDrone(type);
     if (enemy) {
       if (bossPlan.length) bossPlan.shift(); else state.waveSpawned++;
       state.pending--; drawHud();
@@ -2540,6 +2762,8 @@ function update(dt) {
   }
   for (let i = drones.length - 1; i >= 0; i--) {
     const effectEnemy = drones[i], eu = effectEnemy.userData;
+    if(eu.type<6){eu.relocTime=(eu.relocTime||0)+dt;if(eu.relocTime>1){const moved=Math.hypot(effectEnemy.position.x-(eu.relocX??effectEnemy.position.x),effectEnemy.position.z-(eu.relocZ??effectEnemy.position.z));eu.stuckTime=moved<0.08?(eu.stuckTime||0)+eu.relocTime:0;eu.relocX=effectEnemy.position.x;eu.relocZ=effectEnemy.position.z;eu.relocTime=0;
+      if(eu.stuckTime>10&&enemySpawn(eu.type<3?3:effectEnemy.position.y,eu.type<3?0.7:0.6,eu.type>=3)){effectEnemy.position.copy(spawnPoint);eu.stuckTime=0;}}}
     eu.smokeTime = (eu.smokeTime || 0) - dt;
     if (eu.smokeTime <= 0) {
       if (eu.hp < eu.maxHp * 0.35) emit(smoke, effectEnemy.position, 0x42484c, 1, 0.3, 1.4, 1);
@@ -2708,6 +2932,7 @@ function drawMenu() {
     c.fillText(i === 5 ? 'Alan hasarı' : t.auto ? 'Otomatik' : 'Tekli atış', x + 24, y + 198);
     if (on) { c.fillStyle = '#ff4655'; c.font = 'bold 18px sans-serif'; c.textAlign = 'right'; c.fillText('KUŞANILDI', x + 284, y + 38); }
   });
+  c.textAlign='left';c.font='22px sans-serif';c.fillStyle=menuHover===6?'#fff':'#ffcc88';c.fillText('Korku: '+(horror.enabled?'açık':'kapalı')+'  ·  K',40,632);
   menuTex.needsUpdate = true;
 }
 function setMenu(open, hand = 0) {
@@ -2725,10 +2950,11 @@ function menuCell(raycaster) {
   menuHits.length = 0; raycaster.intersectObject(menuPanel, false, menuHits);
   const uv = menuHits[0]?.uv; if (!uv) return -1;
   const px = uv.x * 1024, py = (1 - uv.y) * 640, col = Math.floor((px - 40) / 318), row = Math.floor((py - 100) / 260);
+  if(py>=606&&px>=40&&px<=600)return 6;
   return col >= 0 && col < 3 && row >= 0 && row < 2 && (px - 40) % 318 <= 300 && (py - 100) % 260 <= 240 ? row * 3 + col : -1;
 }
 function controllerRay(i) { const c = controllers[i]; c.updateWorldMatrix(true, false); c.getWorldPosition(menuRay.ray.origin); c.getWorldQuaternion(menuQ); menuRay.ray.direction.set(0, 0, -1).applyQuaternion(menuQ); return menuRay; }
-function menuPick(index, hand) { if (index < 0) return false; setWeapon(hand, index); setMenu(false); return true; }
+function menuPick(index, hand) { if(index===6){setHorror(!horror.enabled);return true;}if (index < 0) return false; setWeapon(hand, index); setMenu(false); return true; }
 function pollMenuButton() { // sağ kumandada B = buttons[5]; soldaki Y çömelme olarak kalır
   let p = false; for (const w of weapons) if (w.handedness === 'right' && w.gamepad?.buttons[5]?.pressed) p = true;
   if (p && !menuBtnPrev) setMenu(!menuOpen, weapons.findIndex(w => w.handedness === 'right') | 0);
@@ -2786,6 +3012,7 @@ addEventListener('mouseup', e => { if (e.button === 2) aiming = false; if (e.but
 addEventListener('blur', () => { cancelAim(); keys.clear(); for (const w of weapons) w.held = false; });
 addEventListener('keydown', e => {
   if (renderer.xr.isPresenting || e.repeat) return;
+  if(e.code==='KeyK'){setHorror(!horror.enabled);return;}
   if (e.code === 'KeyB') { setMenu(!menuOpen); return; }
   if (menuOpen) { if (e.code === 'Escape') setMenu(false); else if (/^Digit[1-6]$/.test(e.code)) menuPick(Number(e.code.slice(-1)) - 1, 0); return; }
   keys.add(e.code);if(e.code==='KeyQ')snapTurn(Math.PI/6);if(e.code==='KeyE')snapTurn(-Math.PI/6);if(e.code==='KeyC')setCrouch(!crouched);
@@ -2799,7 +3026,9 @@ addEventListener('keydown', e => {
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); resizePost(); });
 window.game = { renderDesktop, setQuality, setEnvironment, environment, updateAtmosphere, weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups, startWave, damageDrone, bossPath, effects:{shells, particles, smoke, decals, oil, debris} }; // test/hata ayıklama için
-modelAssets.ready = Promise.all([loadGunAssets(), loadEnemyAssets(), loadPropAssets()]);
+Object.assign(window.game,{civilians,zombies,stalkers,lurkers,creaturePool,spawnCreature,damageCreature,creatureHit,creatureBlast,updateCreatures,triggerJumpscare,setHorror,horror,readHead,silent,audioActive:()=>!!audio,navFree,navSize,shelterField,alienTitles});
+document.getElementById('info').prepend('UZAYLI İSTİLASI · Sivilleri kurtar, zombilerin başını hedefle · K: korku açık/kapalı · ');
+modelAssets.ready = Promise.all([loadGunAssets(), loadEnemyAssets(), loadPropAssets(), loadCreatureAssets()]);
 window.game.modelAssets = modelAssets;
 </script>
 </body>
