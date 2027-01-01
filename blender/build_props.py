@@ -177,7 +177,6 @@ def car_palette():
     wear=n.new('ShaderNodeValToRGB'); wear.color_ramp.elements[0].color=(.55,.34,.035,1); wear.color_ramp.elements[1].color=(.82,.52,.045,1)
     noise=next(v for v in n if v.type=='TEX_NOISE'); noise.inputs['Scale'].default_value=120
     l.new(noise.outputs['Fac'],wear.inputs[0]); l.new(wear.outputs[0],n.get('Principled BSDF').inputs['Base Color'])
-    material('window_interior',(.062,.064,.063),.12,.2)
     # A neutral top tint is baked into opaque glass.
     m=MATS['car_glass']; n=m.node_tree.nodes; l=m.node_tree.links; p=n.get('Principled BSDF')
     coord=n.new('ShaderNodeTexCoord'); sep=n.new('ShaderNodeSeparateXYZ'); l.new(coord.outputs['Object'],sep.inputs[0])
@@ -331,13 +330,6 @@ def car(name):
         a,b,c=map(Vector,points[:3]); centre=sum(map(Vector,points),Vector())/4
         if (b-a).cross(c-a).dot(Vector((centre.x,0,centre.z)))<0: points=list(reversed(points))
         if not broken:
-            # Dark headrests and a dash band stay visible through the glass tint.
-            a,b,c,d=map(Vector,points)
-            def patch(u,v):
-                normal=(b-a).cross(d-a).normalized()
-                return tuple(a*(1-u)*(1-v)+b*u*(1-v)+c*u*v+d*(1-u)*v+Vector((0,.009*math.sin(u*math.pi)*math.sin(v*math.pi),0))+normal*.002)
-            for u,v,w,h in [(.24,.19,.12,.27),(.67,.19,.12,.27),(.04,.04,.92,.08)]:
-                decal=mesh([patch(u,v),patch(u+w,v),patch(u+w,v+h),patch(u,v+h)],[(0,1,2,3)],'window_interior'); decal['bake_only']=True
             # A gently bowed pane prevents the glass reading as a flat painted card.
             a,b,c,d=map(Vector,points); verts=[]
             for j in range(7):
