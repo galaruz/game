@@ -13,18 +13,19 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import zlib
 
 import bpy
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'assets' / 'props.glb'
-TEMP = Path(tempfile.gettempdir()) / 'wt-props-previews' / 'v2'
-MATS, PARTS = {}, []
+TEMP = Path(tempfile.gettempdir()) / 'wt-props-previews' / 'v3'
+MATS, PARTS, SOURCES, DETAILS = {}, [], [], []
 TAU = math.tau
-SPEC = {'car_sedan': (10000, (2.12, 1.48, 4.12)),
-        'car_taxi': (10000, (2.12, 1.62, 4.12)),
-        'car_wreck': (10000, (2.12, 1.48, 4.12)),
+SPEC = {'car_sedan': (16000, (2.12, 1.55, 4.12)),
+        'car_taxi': (16000, (2.12, 1.62, 4.12)),
+        'car_wreck': (16000, (2.12, 1.48, 4.12)),
         'lamp': (900, (.9, 4.7, .56)), 'barrier': (700, (2.5, 1.2, .65)),
         'crate': (1200, (1.6, 2.5, 1.6)), 'bin': (900, (.84, 1.33, .84)),
         'bench': (1100, (2.1, 1.25, .7)), 'hydrant': (900, (.65, .9, .45)),
@@ -159,12 +160,12 @@ def palette():
 
 def car_palette():
     # Dedicated car finishes keep the other seven props' materials unchanged.
-    for args in [('car_paint',(.12,.19,.24),.22,.55),('car_yellow',(.58,.43,.16),.27,.35),
-                 ('car_rubber',(.034,.036,.038),.86,0),('car_glass',(.032,.052,.065),.12,.25),
+    for args in [('car_paint',(.12,.19,.24),.22,.55),('car_yellow',(.82,.52,.045),.27,.35),
+                 ('car_rubber',(.05,.052,.054),.86,0),('car_glass',(.052,.055,.057),.12,.25),
                  ('car_rust',(.19,.075,.028),.87,.25),('car_lens',(.35,.40,.42),.10,.3,True),('car_alloy',(.64,.67,.69),.34,.72),('amber',(.62,.23,.025),.25,.2,True)]:
         material(*args)
-    for name,color in [('car_paint',(.12,.19,.24)),('car_yellow',(.58,.43,.16)),
-                       ('car_rubber',(.034,.036,.038)),('car_glass',(.032,.052,.065)),('car_alloy',(.64,.67,.69)),('car_lens',(.35,.40,.42))]:
+    for name,color in [('car_paint',(.12,.19,.24)),('car_yellow',(.82,.52,.045)),
+                       ('car_rubber',(.05,.052,.054)),('car_glass',(.052,.055,.057)),('car_alloy',(.64,.67,.69)),('car_lens',(.35,.40,.42))]:
         m=MATS[name]; n=m.node_tree.nodes; l=m.node_tree.links; p=n.get('Principled BSDF')
         for link in list(p.inputs['Base Color'].links): l.remove(link)
         p.inputs['Base Color'].default_value=(*color,1)
@@ -172,14 +173,26 @@ def car_palette():
         bump.inputs['Strength'].default_value=.12
         if name in ['car_paint','car_yellow']:
             p.inputs['Coat Weight'].default_value=.35; p.inputs['Coat Roughness'].default_value=.18
+    m=MATS['car_yellow']; n=m.node_tree.nodes; l=m.node_tree.links
+    wear=n.new('ShaderNodeValToRGB'); wear.color_ramp.elements[0].color=(.55,.34,.035,1); wear.color_ramp.elements[1].color=(.82,.52,.045,1)
+    noise=next(v for v in n if v.type=='TEX_NOISE'); noise.inputs['Scale'].default_value=120
+    l.new(noise.outputs['Fac'],wear.inputs[0]); l.new(wear.outputs[0],n.get('Principled BSDF').inputs['Base Color'])
+    material('window_interior',(.062,.064,.063),.12,.2)
+    # A neutral top tint is baked into opaque glass.
+    m=MATS['car_glass']; n=m.node_tree.nodes; l=m.node_tree.links; p=n.get('Principled BSDF')
+    coord=n.new('ShaderNodeTexCoord'); sep=n.new('ShaderNodeSeparateXYZ'); l.new(coord.outputs['Object'],sep.inputs[0])
+    tint=n.new('ShaderNodeMapRange'); tint.inputs['From Min'].default_value=.98; tint.inputs['From Max'].default_value=1.43
+    l.new(sep.outputs['Z'],tint.inputs[0]); ramp=n.new('ShaderNodeValToRGB')
+    ramp.color_ramp.elements[0].color=(.095,.10,.10,1); ramp.color_ramp.elements[1].color=(.025,.028,.031,1)
+    l.new(tint.outputs[0],ramp.inputs[0]); l.new(ramp.outputs[0],p.inputs['Base Color'])
     m=MATS['car_rust']; n=m.node_tree.nodes; l=m.node_tree.links
     coord=n.new('ShaderNodeNewGeometry'); sep=n.new('ShaderNodeSeparateXYZ'); l.new(coord.outputs['Position'],sep.inputs[0])
-    noise=n.new('ShaderNodeTexNoise'); noise.inputs['Scale'].default_value=11; noise.inputs['Detail'].default_value=4
+    noise=n.new('ShaderNodeTexNoise'); noise.inputs['Scale'].default_value=85; noise.inputs['Detail'].default_value=4
     l.new(coord.outputs['Position'],noise.inputs[0])
-    burnt=n.new('ShaderNodeValToRGB'); burnt.color_ramp.elements[0].color=(.043,.040,.035,1); burnt.color_ramp.elements[1].color=(.22,.16,.10,1)
+    burnt=n.new('ShaderNodeValToRGB'); burnt.color_ramp.elements[0].color=(.043,.040,.035,1); burnt.color_ramp.elements[1].color=(.46,.17,.045,1)
     l.new(noise.outputs['Fac'],burnt.inputs[0])
     ash=n.new('ShaderNodeValToRGB'); ash.color_ramp.elements[0].position=.28; ash.color_ramp.elements[0].color=(.12,.13,.12,1)
-    ash.color_ramp.elements[1].position=.73; ash.color_ramp.elements[1].color=(.42,.43,.40,1); l.new(noise.outputs['Fac'],ash.inputs[0])
+    ash.color_ramp.elements[1].position=.73; ash.color_ramp.elements[1].color=(.65,.65,.59,1); l.new(noise.outputs['Fac'],ash.inputs[0])
     height=n.new('ShaderNodeMapRange'); height.inputs['From Min'].default_value=.84; height.inputs['From Max'].default_value=1.13
     l.new(sep.outputs['Z'],height.inputs[0])
     mix=n.new('ShaderNodeMixRGB'); l.new(height.outputs[0],mix.inputs[0]); l.new(burnt.outputs[0],mix.inputs[1]); l.new(ash.outputs[0],mix.inputs[2])
@@ -202,176 +215,273 @@ def car_palette():
     engine.inputs['To Min'].default_value=1; engine.inputs['To Max'].default_value=0; l.new(absolute.outputs[0],engine.inputs[0])
     engine_height=n.new('ShaderNodeMath'); engine_height.operation='MULTIPLY'; l.new(engine.outputs[0],engine_height.inputs[0]); l.new(height.outputs[0],engine_height.inputs[1])
     fire=n.new('ShaderNodeMath'); fire.operation='MAXIMUM'; l.new(bloom.outputs[0],fire.inputs[0]); l.new(engine_height.outputs[0],fire.inputs[1])
-    soot=n.new('ShaderNodeMixRGB'); l.new(fire.outputs[0],soot.inputs[0]); l.new(paint.outputs[0],soot.inputs[1]); soot.inputs[2].default_value=(.034,.032,.029,1)
+    soot=n.new('ShaderNodeMixRGB'); l.new(fire.outputs[0],soot.inputs[0]); l.new(paint.outputs[0],soot.inputs[1]); soot.inputs[2].default_value=(.05,.05,.05,1)
     l.new(soot.outputs[0],n.get('Principled BSDF').inputs['Base Color'])
 
 
 def wheel(x,z,flat=False,wreck=False,taxi=False):
     cy=.32; sign=1 if x>0 else -1; sides=24
-    profile=[(-.11,.19),(-.115,.25),(-.085,.303),(-.045,.32),(.045,.32),(.085,.303),(.115,.25),(.11,.19)]
+    profile=[(-.11,.19),(-.12,.25),(-.095,.297),(-.055,.318),(0,.32),(.055,.318),(.095,.297),(.12,.25),(.11,.19)]
     verts=[]
     for dx,r in profile:
         for j in range(sides):
             a=j*TAU/sides; y=cy+r*math.sin(a)
-            if flat: y=max(0,cy+(y-cy)*.80-.064)
+            if flat: y=max(0,(y-.064)*.80)
             verts.append((x+dx,y,z+r*math.cos(a)))
     mesh(verts,[(k*sides+j,(k+1)*sides+j,(k+1)*sides+(j+1)%sides,k*sides+(j+1)%sides)
                 for k in range(len(profile)-1) for j in range(sides)],'car_rubber',True)
-    face=x+sign*.108
-    rod((face-sign*.035,cy,z),(face-sign*.018,cy,z),.178,'steel',24)
-    line([(face,cy+.202*math.sin(j*TAU/32),z+.202*math.cos(j*TAU/32)) for j in range(33)],.012,'rust' if wreck else 'car_alloy',4)
-    rod((face-sign*.02,cy,z),(face,cy,z),.063,'rust' if wreck else 'car_alloy',12)
-    for j in range(8):
-        a=j*TAU/8
-        rod((face,cy+.065*math.sin(a),z+.065*math.cos(a)),(face,cy+.192*math.sin(a+.10),z+.192*math.cos(a+.10)),.019,'rust' if wreck else 'steel' if taxi else 'car_alloy',4)
-    if taxi: rod((face,cy,z),(face+sign*.009,cy,z),.133,'car_alloy',24)
+    if flat: cy=.205
+    face=x+sign*.119
+    rod((face-sign*.065,cy,z),(face-sign*.045,cy,z),.177,'steel',24)
+    box((face-sign*.025,cy+.09,z+.12),(.035,.12,.06),'car_rust' if wreck else 'red',.008)
+    for r,depth in [(.203,0),(.184,-.035)]:
+        line([(face+sign*depth,cy+r*math.sin(j*TAU/24),z+r*math.cos(j*TAU/24)) for j in range(25)],.012,'car_rust' if wreck else 'car_alloy',4)
+    rod((face-sign*.025,cy,z),(face,cy,z),.058,'car_rust' if wreck else 'car_alloy',10)
+    for j in range(5 if not wreck else 8):
+        a=j*TAU/(5 if not wreck else 8)
+        if not wreck:
+            for da in [-.035,.035]:
+                line([(face,cy+.055*math.sin(a),z+.055*math.cos(a)),(face-sign*.018,cy+.13*math.sin(a+da),z+.13*math.cos(a+da)),(face,cy+.192*math.sin(a+da),z+.192*math.cos(a+da))],.013,'car_alloy',4)
+        else:
+            rod((face,cy+.14*math.sin(a),z+.14*math.cos(a)),(face+sign*.002,cy+.14*math.sin(a),z+.14*math.cos(a)),.025,'soot',8)
+    if taxi: rod((face,cy,z),(face+sign*.009,cy,z),.12,'car_alloy',24)
     for j in range(5):
-        a=j*TAU/5; rod((face,cy+.045*math.sin(a),z+.045*math.cos(a)),(face+sign*.012,cy+.045*math.sin(a),z+.045*math.cos(a)),.009,'dark',5)
-    for j in range(24):
+        a=j*TAU/5; rod((face,cy+.044*math.sin(a),z+.044*math.cos(a)),(face+sign*.012,cy+.044*math.sin(a),z+.044*math.cos(a)),.009,'dark',5)
+    for j in range(32):
         a=j*TAU/24
-        line([(x-.06,cy+.321*math.sin(a),z+.321*math.cos(a)),(x+.06,cy+.321*math.sin(a+.05),z+.321*math.cos(a+.05))],.002,'car_rubber',3)
+        for sg in [-1,1]:
+            pts=[(x+sg*.012,cy+.321*math.sin(a),z+.321*math.cos(a)),(x+sg*.076,cy+.313*math.sin(a+.035),z+.313*math.cos(a+.035)),(x+sg*.076,cy+.313*math.sin(a+.10),z+.313*math.cos(a+.10)),(x+sg*.012,cy+.321*math.sin(a+.08),z+.321*math.cos(a+.08))]
+            if flat: pts=[(px,max(0,(py-.064)*.8),pz) for px,py,pz in pts]
+            decal=mesh(pts,[(0,1,2,3)],'dark'); decal['bake_only']=True
 
 
 def car(name):
-    wreck=name=='car_wreck'; taxi=name=='car_taxi'
+    wreck=name=='car_wreck'; taxi=name=='car_taxi'; sedan=not wreck and not taxi
     paint='car_rust' if wreck else 'car_yellow' if taxi else 'car_paint'
-    zs=sorted(set([-2.04,-2.02,-1.96,-1.82,-1.72,-1.02,-.78,-.4,0,.4,.8,1.0,1.64,1.72,1.82,1.96,2.02,2.04,-1.07,1.09]+
-        [c+.365*math.cos(j*math.pi/12) for c in [-1.28,1.28] for j in range(13)]))
-    if wreck: zs=sorted(set(zs+[1.65,1.90]))
-    verts=[]
+    # Designed longitudinal profiles: rounded ends, fender swell, pinched waist.
+    stations=([-2.04,-1.85,-1.28,-.7,0,.7,1.28,1.85,2.04])
+    widths=([.83,.93,.95,.925,.918,.933,.95,.92,.84] if sedan else
+            [.88,.945,.95,.943,.94,.943,.95,.94,.88] if taxi else [.78,.91,.95,.93,.92,.94,.95,.94,.86])
+    crowns=([.77,.88,.965,.978,.98,.98,.94,.88,.79] if sedan else
+            [.86,.94,.97,.98,.98,.98,.97,.94,.87] if taxi else [.73,.87,.965,.98,.98,.98,.96,.90,.84])
+    def interp(values,z):
+        i=next((i for i in range(len(stations)-1) if z<=stations[i+1]),len(stations)-2)
+        t=(z-stations[i])/(stations[i+1]-stations[i]); t=max(0,min(1,t))
+        dz=stations[i+1]-stations[i]
+        m0=(values[i+1]-values[max(0,i-1)])/(stations[i+1]-stations[max(0,i-1)])
+        m1=(values[min(i+2,len(values)-1)]-values[i])/(stations[min(i+2,len(values)-1)]-stations[i])
+        return (2*t**3-3*t*t+1)*values[i]+(t**3-2*t*t+t)*dz*m0+(-2*t**3+3*t*t)*values[i+1]+(t**3-t*t)*dz*m1
+    def deck(x,z): return interp(crowns,z)-.045*(abs(x)/.95)**2
+    zs=sorted(set([round(-2.04+i*4.08/40,6) for i in range(41)]+[c+.367*math.cos(j*math.pi/16) for c in [-1.28,1.28] for j in range(17)]))
+    verts=[]; rings=[]
     for z in zs:
-        w=.95 if abs(z)<1.96 else .92 if abs(z)<2.02 else .88
-        arch=.18
+        w=interp(widths,z); top=interp(crowns,z)
+        arch=.15
         for c in [-1.28,1.28]:
-            d=abs(z-c)
-            if d<=.365001: arch=max(arch,.32+math.sqrt(max(0,.365**2-d*d)))
-        # Straight side and shoulder; broad crowned deck and near-vertical ends.
-        drop=(.025 if taxi or wreck else .06)*max(0,(abs(z)-1.82)/.22)
-        half=[(0,.18),(.86,.18),(.925,arch),(.95,max(.39,arch)),(.95,.79),(.95,.86),(.925,.918-drop*.5),(.85,.954-drop),(.59,.964-drop),(0,.97-drop)]
-        ring=[(x*w/.95,y) for x,y in ([(-x,y) for x,y in half[:0:-1]]+half)]
+            if abs(z-c)<=.367001: arch=max(arch,.32+math.sqrt(max(0,.367**2-(z-c)**2)))
+        half=[(0,.15),(.72,.15),(w-.035,arch),(w,max(.40,arch+.012)),(w-.016,max(.42,top-.40,arch+.026)),
+              (w-.008,max(top-.24,arch+.040)),(w,top-.13),(w-.012,top-.065),(w-.065,top-.025),(w*.70,top-.01),(w*.36,top-.002),(0,top)]
+        assert all(half[j][1]<=half[j+1][1] for j in range(2,len(half)-1)),(name,z,'folded body profile')
+        ring=[(-x,y) for x,y in half[:0:-1]]+half
+        rings.append(ring)
         for x,y in ring:
-            if wreck and abs(x)>.9 and abs(z)<.65: x-=math.copysign(.035*math.exp(-((z+.25)/.22)**2),x)
+            if wreck and x>.45 and z<-.95:
+                dent=math.exp(-((z+1.65)/.32)**2)*min(1,(x-.45)*3)
+                x-=.19*dent; y+=.07*dent*math.sin(z*33)
             verts.append((x,y,z))
     n=len(ring)
-    faces=[(i*n+j,(i+1)*n+j,(i+1)*n+j+1,i*n+j+1) for i in range(len(zs)-1) for j in range(n-1)
-           if not (wreck and -1.07<=(zs[i]+zs[i+1])/2<=1.90 and j in [0,1,16,17])]
-    faces += [tuple(range(n-1,-1,-1)),tuple((len(zs)-1)*n+j for j in range(n))]
-    shell=mesh(verts,faces,paint,True)
+    faces=[]
+    for i in range(len(zs)-1):
+        z=(zs[i]+zs[i+1])/2
+        for j in range(n-1):
+            # The wreck has genuine engine/cabin openings rather than a painted lid.
+            if wreck and -1.96<z<1.83 and (j<=3 or j>=19): continue
+            if wreck and -.85<z<.05 and 14<=j<=18: continue
+            faces.append((i*n+j,(i+1)*n+j,(i+1)*n+j+1,i*n+j+1))
+    faces.extend([tuple(range(n-1,-1,-1)),tuple((len(zs)-1)*n+j for j in range(n))])
+    shell=mesh(verts,faces,paint,True); shell['bake_subdivision']=2
     import bmesh
-    bm=bmesh.new(); bm.from_mesh(shell.data)
-    bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces)); bm.to_mesh(shell.data); bm.free()
+    bm=bmesh.new(); bm.from_mesh(shell.data); bmesh.ops.remove_doubles(bm,verts=list(bm.verts),dist=.00001); bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces)); bm.to_mesh(shell.data); bm.free()
     for f in list(shell.data.polygons)[-2:]: f.use_smooth=False
-    fbase=-1.07; ftop=-.81 if taxi else -.64
-    rbase=1.90 if wreck else 1.09; rtop=1.65 if wreck else .84 if taxi else .66
-    topx=.73 if taxi else .69; basey=.975; topy=1.415
+    def recess(p,size):
+        bpy.ops.mesh.primitive_cube_add(size=1,location=xyz(p)); cutter=bpy.context.object; cutter.data.materials.append(MATS[paint])
+        cutter.scale=(size[0],size[2],size[1]); select([cutter]); bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+        select([shell]); mod=shell.modifiers.new('Recessed fascia','BOOLEAN'); mod.operation='DIFFERENCE'; mod.object=cutter
+        bpy.ops.object.modifier_apply(modifier=mod.name); bpy.data.objects.remove(cutter,do_unlink=True)
+        assert min(-v.co.y for v in shell.data.vertices)>=-2.041,(name,'recess outside body')
+    recess((0,.64 if sedan else .715,-2.04),(.85 if sedan else .65,.24 if sedan else .22,.24))
+    for side in [-1,1]: recess((side*.65,.78 if sedan else .79,-2.04),(.37 if sedan else .42,.10 if sedan else .18,.13))
+    fbase=-1.02; ftop=-.83 if taxi else -.54 if sedan else -.60
+    rbase=1.04 if taxi else 1.28 if sedan else 1.89
+    rtop=.86 if taxi else .53 if sedan else 1.20
+    topx=.735 if taxi else .645 if sedan else .69; topy=1.42
     rv=[]
-    for z in [ftop-.015,ftop+.055,rtop-.055,rtop+.015]:
-        for x,y in [(-topx,topy),(-topx+.045,1.462),(0,1.48),(topx-.045,1.462),(topx,topy)]: rv.append((x,y,z))
-    roof=mesh(rv,[(i*5+j,(i+1)*5+j,(i+1)*5+j+1,i*5+j+1) for i in range(3) for j in range(4)],paint,True)
+    for i in range(9):
+        z=ftop+(rtop-ftop)*i/8
+        for j in range(9):
+            x=topx*(j/4-1); y=1.48-.06*(x/topx)**2-.012*math.sin(math.pi*i/8)**2
+            rv.append((x,y,z))
+    roof=mesh(rv,[(i*9+j,(i+1)*9+j,(i+1)*9+j+1,i*9+j+1) for i in range(8) for j in range(8)],paint,True)
+    roof['bake_subdivision']=2
     if wreck:
         roof.data.materials.append(MATS['soot'])
         for face in roof.data.polygons:
-            if face.index%4 in [0,3]: face.material_index=1
-    for za,direction in [(ftop,1),(rtop,-1)]:
-        header=[]
-        for z,ys in [(za,[1.415,1.425,1.427,1.425,1.415]),(za-direction*.015,[1.415,1.462,1.48,1.462,1.415])]:
-            header.extend((x,y,z) for x,y in zip([-topx,-topx+.045,0,topx-.045,topx],ys))
-        mesh(header,[(j+5,j+6,j+1,j) if direction>0 else (j,j+1,j+6,j+5) for j in range(4)],paint,True)
+            if face.index%8 in [0,1,6,7]: face.material_index=1
     def pane(points,broken=False):
         a,b,c=map(Vector,points[:3]); centre=sum(map(Vector,points),Vector())/4
         if (b-a).cross(c-a).dot(Vector((centre.x,0,centre.z)))<0: points=list(reversed(points))
-        if not broken: mesh(points,[(0,1,2,3)],'car_glass')
-        else:
+        if not broken:
+            # Dark headrests and a dash band stay visible through the glass tint.
             a,b,c,d=map(Vector,points)
-            mesh([a,tuple(a*.85+b*.15),tuple(a*.60+b*.12+d*.28),tuple(a*.78+d*.22),
-                  b,tuple(b*.87+a*.13),tuple(b*.80+c*.20)],[(0,1,2,3),(4,5,6)],'car_glass')
-        line(points+[points[0]],.012,'car_rubber',6)
+            def patch(u,v):
+                normal=(b-a).cross(d-a).normalized()
+                return tuple(a*(1-u)*(1-v)+b*u*(1-v)+c*u*v+d*(1-u)*v+Vector((0,.009*math.sin(u*math.pi)*math.sin(v*math.pi),0))+normal*.002)
+            for u,v,w,h in [(.24,.19,.12,.27),(.67,.19,.12,.27),(.04,.04,.92,.08)]:
+                decal=mesh([patch(u,v),patch(u+w,v),patch(u+w,v+h),patch(u,v+h)],[(0,1,2,3)],'window_interior'); decal['bake_only']=True
+            # A gently bowed pane prevents the glass reading as a flat painted card.
+            a,b,c,d=map(Vector,points); verts=[]
+            for j in range(7):
+                v=j/6
+                for k in range(7):
+                    u=k/6
+                    verts.append(tuple(a*(1-u)*(1-v)+b*u*(1-v)+c*u*v+d*(1-u)*v+Vector((0,.009*math.sin(u*math.pi)*math.sin(v*math.pi),0))))
+            mesh(verts,[(j*7+k,j*7+k+1,(j+1)*7+k+1,(j+1)*7+k) for j in range(6) for k in range(6)],'car_glass',True)
+        else:
+            for j in range(4):
+                a=Vector(points[j]); b=Vector(points[(j+1)%4]); c=Vector(points[(j+2)%4])
+                mesh([tuple(a),tuple(a*.72+b*.28),tuple(a*.72+b*.12+c*.16),tuple(a*.85+c*.15)],[(0,1,2),(0,2,3)],'car_glass')
+        line(points+[points[0]],.009,'car_rubber',5)
+        if taxi: line(points+[points[0]],.014,'car_alloy',5)
     for za,zb in [(fbase,ftop),(rbase,rtop)]:
-        pts=[(-.79,basey+.012,za),(.79,basey+.012,za),(topx-.045,topy+.009,zb),(-topx+.045,topy+.009,zb)]
-        pane(pts,wreck)
-        for side in [-1,1]: line([(side*.817,basey,za),(side*topx,topy,zb)],.032,'soot' if wreck else paint,6)
+        pane([(-.79,.984,za),(.79,.984,za),(topx-.025,topy,zb),(-topx+.025,topy,zb)],wreck)
+        for side in [-1,1]: line([(side*.816,.968,za),(side*topx,topy,zb)],.028,'soot' if wreck else paint,6)
+        header=[]
+        for j in range(13):
+            x=topx*(j/6-1)
+            header.extend([(x*(topx-.025)/topx,topy,zb),(x,1.48-.06*(x/topx)**2,zb)])
+        mesh(header,[(j*2,j*2+1,j*2+3,j*2+2) for j in range(12)],paint,True)
     for side in [-1,1]:
-        for za,zb,ta,tb in [(fbase+.05,-.035,ftop+.04,-.035),(.035,rbase-.05,.035,rtop-.04)]:
-            pane([(side*.82,basey,za),(side*.82,basey,zb),(side*topx,topy,tb),(side*topx,topy,ta)],wreck)
-        line([(side*.823,.973,0),(side*topx,1.433,0)],.032,'soot' if wreck else paint,6)
-        line([(side*.823,.966,fbase),(side*.823,.966,rbase)],.014,'car_rubber',6)
-        for za,zb in [(fbase,.005),(.005,1.07 if not wreck else 1.36)]:
-            outline=[(za,.93),(za,.77)]
-            if za<-.9:
-                outline.extend((z,.334+math.sqrt(max(0,.365**2-(z+1.28)**2))) for z in [-1.05,-1.01,-.97,-.92])
-                outline.append((-.86,.29))
-            else: outline.append((za+.04,.29))
-            if zb>.9:
-                outline.append((.86,.29))
-                outline.extend((z,.334+math.sqrt(max(0,.365**2-(z-1.28)**2))) for z in [.92,.97,1.01,1.05])
-            else: outline.append((zb-.04,.29))
-            outline.extend([(zb,.77),(zb,.93)])
-            line([(side*(.927+.025*min(1,max(0,(y-.18)/.21))),y,z) for z,y in outline],.0028,'car_rubber',4)
-            box((side*.957,.832,zb-.20),(.022,.025,.15),'car_alloy' if taxi else 'steel',.007)
-        box((side*.95,.36,0),(.016,.035,1.65),'dark',.008)
-        box((side*.94,.21,0),(.025,.055,1.75),'soot',.008)
-        rod((side*.81,1.025,-.88),(side*1.005,1.035,-.92),.018,paint,8)
-        box((side*1.025,1.065,-.91),(.07,.115,.20),paint,.018)
-        box((side*1.063,1.067,-.88),(.004,.075,.13),'car_glass',.005)
-        line([(side*.952,.73,1.58),(side*.952,.87,1.58),(side*.952,.87,1.77),(side*.952,.73,1.77),(side*.952,.73,1.58)],.0028,'car_rubber',4)
+        end=rbase-.06
+        panes=[(fbase+.045,-.045,ftop+.04,-.045),(.045,.77 if sedan else end,.045,.40 if sedan else rtop-.04)]
+        if sedan: panes.append((.82,rbase-.07,.435,rtop-.015))
+        for za,zb,ta,tb in panes:
+            pane([(side*.819,.98,za),(side*.819,.98,zb),(side*topx,topy,tb),(side*topx,topy,ta)],wreck)
+        line([(side*.82,.97,0),(side*topx,1.425,0)],.027,'soot' if wreck else paint,6)
+        line([(side*.821,.968,fbase),(side*.821,.968,rbase)],.014,'car_alloy' if taxi else 'car_rubber',6)
+        for za,zb in [(fbase,.0),(.0,.99 if not wreck else 1.35)]:
+            outline=[(za,.93),(za,.72),(max(za,-.87),.28),(min(zb,.87),.28),(zb,.72),(zb,.93)]
+            decal=line([(side*(interp(widths,z)-.008),y,z) for z,y in outline],.003,'car_rubber',4); decal['bake_only']=True
+            hx=side*(interp(widths,zb-.18)+.003)
+            box((hx,.847,zb-.18),(.009,.044,.19),'car_rubber',.012)
+            box((hx+side*.006,.852,zb-.18),(.015,.016,.13),'car_alloy' if taxi else paint,.006)
+        # Sculpted shoulder, rocker crease, and a calm expanse of door skin between.
+        for y,r in [(.785,.007),(.335,.009)]:
+            decal=line([(side*(interp(widths,z)-.006),y+.018*math.sin(z*1.7),z) for z in [-.88,-.5,0,.5,.88]],r,paint,5); decal['bake_only']=True
+        if taxi:
+            box((side*.945,.57,0),(.018,.047,1.7),'car_rubber',.006)
+            for j in range(18):
+                for row in range(2):
+                    decal=box((side*.947,.715+row*.043,-.84+j*.096),(.009,.042,.094),'soot' if (j+row)%2 else 'white'); decal['bake_only']=True
+        box((side*.92,.22,0),(.04,.07,1.76),'soot',.009)
+        rod((side*.80,1.02,-.85),(side*.994,1.04,-.91),.017,paint,8)
+        box((side*1.025,1.065,-.91),(.07,.115,.20),paint,.025)
+        box((side*1.063,1.067,-.86),(.004,.075,.13),'car_glass',.006)
+        line([(side*.947,.72,1.57),(side*.947,.85,1.57),(side*.936,.85,1.75),(side*.936,.72,1.75),(side*.947,.72,1.57)],.003,'car_rubber',4)
         for c in [-1.28,1.28]:
-            av=[(side*x,.32+.365*math.sin(j*math.pi/20),c+.365*math.cos(j*math.pi/20)) for j in range(21) for x in [.949,.69]]
-            mesh(av,[(j*2,j*2+1,j*2+3,j*2+2) for j in range(20)],'car_rubber',True)
-            line([(side*.952,.32+.369*math.sin(j*math.pi/20),c+.369*math.cos(j*math.pi/20)) for j in range(21)],.009,'rust' if wreck else paint,4)
-    box((0,.225,0),(1.5,.20,3.85),'soot',.025)
-    def deck(x,z):
-        return .973-.019*abs(x)-(.025 if taxi or wreck else .06)*max(0,(abs(z)-1.82)/.22)
-    for za,zb in [(-1.94,-1.09),(1.13,1.94)] if not wreck else [(-1.94,-1.09)]:
-        points=[(-.75,za),(-.75,zb),(0,zb),(.75,zb),(.75,za),(0,za),(-.75,za)]
-        line([(x,deck(x,z),z) for x,z in points],.0028,'car_rubber',4)
-    for side in [-1,1]:
-        line([(side*x,deck(x,z),z) for x,z in [(.50,-1.90),(.53,-1.45),(.55,-1.10)]],.003,paint,5)
+            av=[(side*x,.32+.367*math.sin(j*math.pi/24),c+.367*math.cos(j*math.pi/24)) for j in range(25) for x in [.943,.69]]
+            mesh(av,[(j*2,j*2+1,j*2+3,j*2+2) for j in range(24)],'car_rubber',True)
+            decal=line([(side*interp(widths,c+.37*math.cos(j*math.pi/24)),.32+.37*math.sin(j*math.pi/24),c+.37*math.cos(j*math.pi/24)) for j in range(25)],.008,paint,5); decal['bake_only']=True
+    box((0,.22,0),(1.5,.16,3.80),'soot',.02)
+    for z in [-1.28,1.28]: rod((-.77,.32,z),(.77,.32,z),.045,'dark',8)
+    for za,zb in [(-1.91,-1.06),(rbase+.03,1.92)] if not wreck else []:
+        points=[(-.71,za),(-.73,zb),(0,zb),(.73,zb),(.71,za),(0,za),(-.71,za)]
+        line([(x,deck(x,z)+.004,z) for x,z in points],.003,'car_rubber',4)
+    if not wreck:
+        for side in [-1,1]:
+            line([(side*x,deck(x,z)+.006,z) for x,z in [(.46,-1.86),(.50,-1.5),(.56,-1.08)]],.007,paint,5)
     for z in [-2.035,2.035]:
         sg=1 if z>0 else -1
-        box((0,.39,z),(1.85,.15,.07),'car_alloy' if taxi else paint,.022)
-        line([(-.86,.52,z+sg*.006),(0,.52,z+sg*.006),(.86,.52,z+sg*.006)],.003,'car_rubber',4)
-        box((0,.385,z+sg*.039),(.43,.105,.008),'deadlamp' if wreck else 'white',.004)
+        if taxi:
+            box((0,.40,z),(1.82,.13,.055),'car_alloy',.022)
+            box((0,.40,z+sg*.031),(1.66,.025,.012),'car_rubber',.006)
+        else:
+            # Shaped integrated bumper lip follows the body around the corners.
+            line([(-.85,.32,z-sg*.10),(-.70,.28,z),(-.35,.26,z+sg*.005),(0,.26,z+sg*.005),(.35,.26,z+sg*.005),(.70,.28,z),(.85,.32,z-sg*.10)],.035,paint,6)
+        box((0,.405,z+sg*.026),(.48,.13,.012),'car_rubber',.005)
+        box((0,.405,z+sg*.034),(.42,.093,.007),'deadlamp' if wreck else 'white',.004)
         if z<0:
-            box((0,.725 if taxi else .67,-2.048),(.65 if taxi else .86,.22 if taxi else .16,.018),'car_rubber',.009)
-            for y in ([.65,.70,.75,.80] if taxi else [.62,.67,.72]): box((0,y,-2.063),(.60 if taxi else .80,.009,.008),'car_alloy' if taxi else 'steel')
-            box((0,.27,-2.052),(1.05,.065,.015),'car_rubber',.006)
-        for side in [-1,1]:
-            cx=side*.65; width=.44; height=.19 if taxi else .145
-            box((cx,.76,z+sg*.006),(width,height,.027),'car_rubber',.018)
-            if z<0:
-                for dx in [-.105,.085]:
-                    x=cx+dx; r=.070 if taxi else .057
-                    bowl=[(x,.76,z+sg*.007)]+[(x+r*math.cos(j*TAU/12),.76+r*math.sin(j*TAU/12),z+sg*.026) for j in range(12)]
-                    mesh(bowl,[(0,(j+1)%12+1,j+1) for j in range(12)],'deadlamp' if wreck else 'car_alloy',True)
-                    lens=[]
-                    for radius,depth in [(.035,.026),(.033,.031),(.020,.038)]:
-                        lens.extend((x+radius*math.cos(j*TAU/12),.76+radius*math.sin(j*TAU/12),z+sg*depth) for j in range(12))
-                    lens.append((x,.76,z+sg*.040))
-                    faces=[(k*12+j,k*12+(j+1)%12,(k+1)*12+(j+1)%12,(k+1)*12+j) for k in range(2) for j in range(12)]
-                    faces.extend((24+j,24+(j+1)%12,36) for j in range(12))
-                    mesh(lens,[tuple(reversed(f)) for f in faces],'deadlamp' if wreck else 'car_lens',True)
-                line([(cx-width*.44,.76-height*.42,z+sg*.029),(cx+width*.44,.76-height*.42,z+sg*.029),(cx+width*.44,.76+height*.42,z+sg*.029),(cx-width*.44,.76+height*.42,z+sg*.029),(cx-width*.44,.76-height*.42,z+sg*.029)],.007,'deadlamp' if wreck else 'glass',5)
-                box((side*.856,.76,z+sg*.028),(.037,height*.72,.005),'deadlamp' if wreck else 'amber',.004)
+            outline=[(-.44,.74,z),(.44,.74,z),(.38,.49,z),(-.38,.49,z)]
+            if taxi: outline=[(-.34,.83,z),(.34,.83,z),(.34,.60,z),(-.34,.60,z)]
+            mesh([(x,y,-1.918) for x,y,z in outline],[(0,1,2,3)],'car_rubber')
+            line(outline+[outline[0]],.015,'car_alloy' if taxi else paint,6)
+            if sedan:
+                for y in [.53,.58,.63,.68]: line([(-.37,y,-1.98),(.37,y,-1.98)],.009,'steel',4)
             else:
-                for dx,mat in [(-.13,'taillight'),(0,'amber'),(.13,'headlight')]: box((cx+dx,.76,z+sg*.027),(.119,.115,.009),'deadlamp' if wreck else mat,.009)
-                for y,mat in [(.735,'taillight'),(.785,'amber')]:
-                    mesh([(side*.88,y-.022,2.061),(side*.944,y-.022,1.97),(side*.951,y-.022,1.79),(side*.951,y+.022,1.79),(side*.944,y+.022,1.97),(side*.88,y+.022,2.061)],[(0,1,4,5),(1,2,3,4)],'deadlamp' if wreck else mat)
-    for x in [-.39,.25]:
-        line([(x,1.002,fbase+.006),(x+.14,1.069,fbase+(ftop-fbase)*.16-.006)],.008,'car_rubber',5)
-        line([(x+.04,1.060,fbase+(ftop-fbase)*.14-.009),(x+.36,1.112,fbase+(ftop-fbase)*.26-.009)],.009,'car_rubber',4)
+                for j in range(7):
+                    x=-.30+j*.10
+                    rod((x,.62,z-.008),(x,.81,z-.008),.008,'steel',4)
+            for side in [-1,1]:
+                if sedan:
+                    # Slim swept lens, dark recess, two projector cells, and an LED blade.
+                    pts=[(side*.49,.76,-2.041),(side*.81,.75,-2.042),(side*.92,.81,-1.89),(side*.90,.85,-1.80),(side*.55,.80,-2.025)]
+                    mesh(pts,[(0,1,2,3,4)],'car_rubber')
+                    line([(side*.52,.794,-2.057),(side*.79,.785,-2.057),(side*.918,.824,-1.89)],.010,'car_lens',5)
+                    for x in [.61,.75]:
+                        box((side*x,.767,-2.052),(.095,.035,.019),'car_alloy',.008)
+                        box((side*x,.771,-2.064),(.067,.016,.004),'car_lens',.004)
+                    box((side*.70,.46,-2.025),(.25,.095,.02),'car_rubber',.022)
+                    for y in [.435,.465,.495]: box((side*.70,y,-2.042),(.20,.008,.008),'steel')
+                else:
+                    box((side*.65,.79,-2.042),(.43,.19,.026),'car_rubber',.018)
+                    for dx in [-.10,.10]:
+                        x=side*.65+dx
+                        rod((x,.79,-2.04),(x,.79,-2.057),.078,'car_alloy',16)
+                        rod((x,.79,-2.058),(x,.79,-2.065),.061,'deadlamp' if wreck else 'car_lens',16)
+                        for y in [.765,.79,.815]: line([(x-.045,y,-2.067),(x+.045,y,-2.067)],.002,'glass',3)
+        else:
+            for side in [-1,1]:
+                line([(side*.49,.74,2.047),(side*.81,.74,2.047),(side*.915,.81,1.91),(side*.94,.86,1.75)],.027,'deadlamp' if wreck else 'taillight',6)
+                line([(side*.51,.745,2.073),(side*.79,.745,2.073)],.006,'deadlamp' if wreck else 'taillight',4)
+    # Small service details and actual exhaust opening.
+    rod((-.61,.22,1.94),(-.61,.22,2.055),.036,'steel',12)
+    rod((-.61,.22,2.056),(-.61,.22,2.059),.026,'soot',12)
+    line([(.60,.44,-2.044),(.65,.44,-2.044),(.65,.49,-2.044),(.60,.49,-2.044),(.60,.44,-2.044)],.0025,'car_rubber',4)
+    for x in [-.39,.22]:
+        line([(x,.993,fbase),(x+.12,1.062,fbase+(ftop-fbase)*.16)],.006,'car_rubber',5)
+        line([(x+.02,1.054,fbase+(ftop-fbase)*.14),(x+.34,1.102,fbase+(ftop-fbase)*.26)],.008,'car_rubber',4)
+    if sedan:
+        mesh([(-.025,1.48,.35),(.025,1.48,.35),(.019,1.48,.51),(-.019,1.48,.51),(0,1.55,.47)],[(0,1,4),(1,2,4),(2,3,4),(3,0,4)],paint,True)
+    if taxi: box((0,1.55,.06),(.51,.14,.26),'white',.045)
     if wreck:
-        box((0,.978,-1.49),(1.38,.022,.72),'soot')
-        mesh([(-.73,1.015,-1.92),(.73,1.02,-1.92),(.72,1.105,-1.10),(-.72,1.075,-1.10)],[(3,2,1,0)],paint)
-        for x in [-.39,.39]:
-            for z in [-.35,.65]:
-                box((x,.62,z),(.48,.17,.45),'soot',.04); box((x,.94,z+.17),(.46,.54,.13),'soot',.04)
-        box((0,.82,-.84),(1.4,.16,.28),'soot',.025)
+        # Buckled, lifted bonnet exposes an engine, manifold, radiator and hoses.
+        bonnet=[(-.73,1.20,-1.85),(0,1.23,-1.92),(.60,1.34,-1.80),(-.65,1.23,-1.46),(0,1.20,-1.46),(.59,1.30,-1.46),(-.72,1.03,-1.07),(0,1.04,-1.07),(.72,1.04,-1.07)]
+        mesh(bonnet,[(0,1,4,3),(1,2,5,4),(3,4,7,6),(4,5,8,7)],paint,True)
+        box((0,.83,-1.43),(.65,.31,.57),'dark',.04)
+        for i in range(4):
+            box((-.23+i*.15,1.001,-1.43),(.06,.038,.43),'steel',.008)
+            line([(-.26+i*.15,.91,-1.67),(-.26+i*.15,.80,-1.79),(-.26+i*.15,.65,-1.68)],.025,'car_rust',6)
+        box((0,.62,-1.91),(1.15,.36,.08),'soot',.015)
+        for i in range(12): box((-.52+i*.095,.62,-1.957),(.008,.30,.008),'steel')
+        line([(.45,.84,-1.56),(.60,.83,-1.42),(.58,.65,-1.16)],.025,'car_rubber',6)
+        # A sagged passenger door sits several centimetres outside its aperture.
+        mesh([(.972,.29,-.84),(1.005,.27,-.03),(1.002,.955,-.03),(.955,.98,-.84)],[(0,1,2,3)],paint)
+        line([(.98,.29,-.84),(1.01,.27,-.03),(1.007,.955,-.03)],.009,'soot',5)
+        for x in [-.40,.40]:
+            for z in [-.29,.75]:
+                line([(x-.23,.53,z-.20),(x-.23,.69,z+.20),(x-.23,1.10,z+.24),(x+.23,1.10,z+.24),(x+.23,.69,z+.20),(x+.23,.53,z-.20)],.018,'steel',6)
+                for j in range(4):
+                    xx=x-.15+j*.10
+                    line([(xx+.025*math.sin(t*TAU*2),.69+t*.35,z+.23+.015*math.cos(t*TAU*2)) for t in [k/12 for k in range(13)]],.004,'car_rust',3)
+        box((0,.86,-.83),(1.40,.16,.23),'soot',.025)
+        line([(-.38,1.02,-.66),(-.38,1.08,-.56)],.026,'steel',8)
+        line([(-.38+.16*math.cos(j*TAU/24),1.08+.14*math.sin(j*TAU/24),-.56) for j in range(25)],.012,'soot',6)
         for side in [-1,1]:
-            for z in [-.65,.48,1.7]: rod((side*.952,.66,z),(side*.955,.66,z),.018,'soot',9)
-        line([(-.78,.978,1.62),(-.73,1.42,1.13),(.73,1.42,1.13),(.78,.978,1.62)],.003,'soot',4)
-    if taxi: box((0,1.55,.06),(.51,.14,.26),'white',.014)
+            for z,y in [(-.62,.67),(-.49,.71),(.52,.73),(.69,.69),(1.62,.82)]:
+                rod((side*.946,y,z),(side*.951,y,z),.022,'soot',10)
+                line([(side*.953,y+.026*math.sin(j*TAU/10),z+.026*math.cos(j*TAU/10)) for j in range(11)],.003,'steel',3)
     for x in [-.805,.805]:
         for z in [-1.28,1.28]: wheel(x,z,wreck and x<0 and z>0,wreck,taxi)
+
 
 def lamp():
     box((0,.04,0),(.40,.08,.40),'dark',.015)
@@ -503,17 +613,73 @@ def device():
 
 
 def bake(objects):
-    # Explicit rectangles reserve 60% for cars, 40% for seven smaller props.
+    # Keep the seven prop regions unchanged; mirrored car sides share their 60%.
     for i,o in enumerate(objects):
-        select([o]); bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
-        bpy.ops.uv.smart_project(angle_limit=math.radians(67),island_margin=.008,area_weight=.5)
+        select([o]); mirrored=o.name in ['car_sedan','car_taxi']
+        if mirrored:
+            # A face crossing the centre line would fold onto itself and lose its UV area.
+            import bmesh
+            bm=bmesh.new(); bm.from_mesh(o.data)
+            bmesh.ops.bisect_plane(bm,geom=list(bm.verts)+list(bm.edges)+list(bm.faces),dist=.0001,plane_co=(0,0,0),plane_no=(1,0,0))
+            bmesh.ops.triangulate(bm,faces=[f for f in bm.faces if len(f.verts)>3]); bm.to_mesh(o.data); bm.free()
+        original_positions=[v.co.copy() for v in o.data.vertices]
+        groups={}
+        if mirrored:
+            # Unwrap one representative of each mirrored face, then share its UVs.
+            for v in o.data.vertices: v.co.x=abs(v.co.x)
+            def position_key(v): return tuple(round(c,5) for c in o.data.vertices[v].co)
+            for face in o.data.polygons:
+                key=tuple(sorted(position_key(v) for v in face.vertices))
+                groups.setdefault(key,[]).append(face)
+            bpy.context.tool_settings.mesh_select_mode=(False,False,True)
+            for v in o.data.vertices: v.select=False
+            for edge in o.data.edges: edge.select=False
+            for face in o.data.polygons: face.select=False
+            for faces in groups.values():
+                # Always the +X copy: mixed sides shred the unwrap into single-face islands.
+                faces.sort(key=lambda f:-sum(original_positions[v].x for v in f.vertices)); faces[0].select=True
+        bpy.ops.object.mode_set(mode='EDIT')
+        if not mirrored: bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.uv.smart_project(angle_limit=math.radians(67),island_margin=.002 if i<3 else .008,area_weight=.5)
         bpy.ops.object.mode_set(mode='OBJECT')
+        if mirrored:
+            uvdata=o.data.uv_layers.active.data
+            for faces in groups.values():
+                source=faces[0]
+                mapping={position_key(o.data.loops[k].vertex_index):uvdata[k].uv.copy() for k in source.loop_indices}
+                for face in faces[1:]:
+                    for k in face.loop_indices: uvdata[k].uv=mapping[position_key(o.data.loops[k].vertex_index)]
+            for v,co in zip(o.data.vertices,original_positions): v.co=co
         x,y,w,h=(i/3,.4,1/3,.6) if i<3 else (((i-3)%4)/4,((i-3)//4)*.2,.25,.2)
         for uv in o.data.uv_layers.active.data: uv.uv=(x+.003+uv.uv.x*(w-.006),y+.003+uv.uv.y*(h-.006))
         o.location.x=i*12
     select(objects); bpy.ops.object.join(); low=bpy.context.object
+    for source in SOURCES: source.hide_render=False
+    select(SOURCES); bpy.ops.object.join(); high=bpy.context.object
+    for source in DETAILS: source.hide_render=False
+    select(DETAILS); bpy.ops.object.join(); detail=bpy.context.object
+    select([high,low]); bpy.context.view_layer.objects.active=low
     materials=list(set(low.data.materials)); device()
-    scene=bpy.context.scene; scene.render.bake.margin=5; scene.render.bake.use_selected_to_active=False
+    import numpy as np
+    # Paint/glass masks come from the receiver UVs, independent of projection hits.
+    smooth_masks={name:np.zeros((2048,2048),dtype=bool) for name in ['car_paint','car_yellow','car_glass']}
+    uvdata=low.data.uv_layers.active.data
+    for face in low.data.polygons:
+        name=low.data.materials[face.material_index].name
+        if name not in smooth_masks: continue
+        a,b,c=[np.array(uvdata[k].uv)*2048 for k in list(face.loop_indices)[:3]]
+        lo=np.maximum(0,np.floor(np.minimum(np.minimum(a,b),c)).astype(int)); hi=np.minimum(2047,np.ceil(np.maximum(np.maximum(a,b),c)).astype(int))
+        if np.any(hi<lo): continue
+        yy,xx=np.mgrid[lo[1]:hi[1]+1,lo[0]:hi[0]+1]; px=xx+.5-a[0]; py=yy+.5-a[1]
+        v=b-a; w=c-a; det=v[0]*w[1]-v[1]*w[0]
+        if abs(det)<1e-8: continue
+        u=(px*w[1]-py*w[0])/det; t=(v[0]*py-v[1]*px)/det
+        smooth_masks[name][lo[1]:hi[1]+1,lo[0]:hi[0]+1]|=(u>=-.01)&(t>=-.01)&(u+t<=1.01)
+    for name,mask in smooth_masks.items():
+        assert mask.sum()>1000,(name,'empty receiver UV mask')
+        for _ in range(3): mask|=np.roll(mask,1,0)|np.roll(mask,-1,0)|np.roll(mask,1,1)|np.roll(mask,-1,1)
+        mask[:820]=False
+    scene=bpy.context.scene; scene.render.bake.margin=8; scene.render.bake.use_selected_to_active=True
     images={}
     for channel in ['base','normal','orm','emissive']:
         im=bpy.data.images.new('props_'+channel,2048,2048,alpha=False)
@@ -533,26 +699,49 @@ def bake(objects):
                     p=n.get('Principled BSDF'); emit.inputs[0].default_value=p.inputs['Emission Color'].default_value if m['glow'] else (0,0,0,1)
                     emit.inputs[1].default_value=.3
                 l.new(emit.outputs[0],out.inputs['Surface'])
-        scene.render.bake.use_selected_to_active=False
-        scene.render.bake.cage_extrusion=.012; scene.render.bake.max_ray_distance=.025
-        select([low]); bpy.context.view_layer.objects.active=low
+        scene.render.bake.use_selected_to_active=True
+        high.hide_render=channel!='normal'; detail.hide_render=channel=='normal'
+        scene.render.bake.cage_extrusion=.045 if channel=='normal' else .025
+        scene.render.bake.max_ray_distance=.09 if channel=='normal' else .06
+        select([high if channel=='normal' else detail,low]); bpy.context.view_layer.objects.active=low
         print('BAKE',channel,flush=True)
         bpy.ops.object.bake(type={'base':'DIFFUSE','normal':'NORMAL','orm':'EMIT','emissive':'EMIT'}[channel],pass_filter={'COLOR'})
         for m,old in saved: m.node_tree.links.new(old,m.node_tree.nodes.get('Material Output').inputs['Surface'])
         import numpy as np
         pixels=np.empty(2048*2048*4,dtype=np.float32); im.pixels.foreach_get(pixels)
         if channel=='normal':
-            # Geometry carries the car curvature; packed tiny trim islands must not pollute paint normals.
-            pixels.reshape(2048,2048,4)[820:]=(.5,.5,1,1)
+            # Preserve the high-poly tangent normals without changing atlas alpha.
+            pixels.reshape(2048,2048,4)[:,:,3]=1
         im.pixels.foreach_set(pixels)
         if channel=='orm':
-            # JPEG chroma subsampling couples AO into roughness and makes clean paint look dented.
-            # shortcut: 4-bit roughness/metallic, increase precision if the atlas budget grows.
-            pixels.reshape(2048,2048,4)[:,:,0]=np.round(pixels.reshape(2048,2048,4)[:,:,0]*7)/7
-            pixels.reshape(2048,2048,4)[:,:,1:3]=np.round(pixels.reshape(2048,2048,4)[:,:,1:3]*15)/15
-            im.pixels.foreach_set(pixels); im.file_format='PNG'; suffix='.png'
-        else: im.file_format='JPEG'; suffix='.jpg'
-        im.filepath_raw=str(TEMP/('props_'+channel+suffix)); im.save(quality=70 if channel in ['base','emissive'] else 80)
+            pairs=sorted(set((float(m['rough']),float(m['metal'])) for m in materials))
+            assert len(pairs)*8<=256
+            data=pixels.reshape(2048,2048,4); best=np.full((2048,2048),100,dtype=np.float32); ids=np.zeros((2048,2048),dtype=np.uint8)
+            for i,(rough,metal) in enumerate(pairs):
+                dist=(data[:,:,1]-rough)**2+(data[:,:,2]-metal)**2
+                mask=dist<best; ids[mask]=i; best[mask]=dist[mask]
+            ids=ids*8+np.rint(np.clip(data[:,:,0],0,1)*7).astype(np.uint8)
+            # Subdivision detail is retained on trim; crowned panels use smooth geometry.
+            normal=images['normal']; normal_pixels=np.empty(2048*2048*4,dtype=np.float32); normal.pixels.foreach_get(normal_pixels)
+            for matname,smooth in smooth_masks.items():
+                normal_pixels.reshape(2048,2048,4)[smooth]=(.5,.5,1,1)
+                mat=MATS[matname]; pair=(float(mat['rough']),float(mat['metal']))
+                ids[smooth]=pairs.index(pair)*8+np.rint(np.clip(data[:,:,0][smooth],0,1)*7).astype(np.uint8)
+            normal.pixels.foreach_set(normal_pixels); normal.save(quality=85)
+            palette=bytes(round(c*255) for rough,metal in pairs for ao in range(8) for c in (ao/7,rough,metal))
+            palette+=bytes(768-len(palette))
+            def chunk(kind,body): return struct.pack('>I',len(body))+kind+body+struct.pack('>I',zlib.crc32(kind+body)&0xffffffff)
+            rows=b''.join(b'\0'+row.tobytes() for row in ids[::-1])
+            path=TEMP/'props_orm.png'
+            path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2048,2048,8,3,0,0,0))+chunk(b'PLTE',palette)+chunk(b'IDAT',zlib.compress(rows,9))+chunk(b'IEND',b''))
+            images[channel]=bpy.data.images.load(str(path),check_existing=False); images[channel].colorspace_settings.name='Non-Color'
+        else:
+            # shortcut: high quality JPEG normals, use lossless normals if the file budget grows.
+            im.file_format='JPEG'; im.filepath_raw=str(TEMP/('props_'+channel+'.jpg'))
+            im.save(quality=85 if channel=='normal' else 75)
+    bpy.data.objects.remove(high,do_unlink=True)
+    SOURCES.clear()
+    bpy.data.objects.remove(detail,do_unlink=True); DETAILS.clear()
     atlas=bpy.data.materials.new('street_atlas'); atlas.use_nodes=True
     n,l=atlas.node_tree.nodes,atlas.node_tree.links; p=n.get('Principled BSDF')
     for channel,im in images.items():
@@ -585,8 +774,8 @@ def bake(objects):
     return objects
 
 
-def read_glb():
-    raw=OUT.read_bytes(); assert raw[:4]==b'glTF' and struct.unpack_from('<I',raw,4)[0]==2
+def read_glb(path=OUT):
+    raw=path.read_bytes(); assert raw[:4]==b'glTF' and struct.unpack_from('<I',raw,4)[0]==2
     assert struct.unpack_from('<I',raw,8)[0]==len(raw)
     length,kind=struct.unpack_from('<II',raw,12); assert kind==0x4e4f534a
     doc=json.loads(raw[20:20+length]); start=28+length
@@ -602,10 +791,31 @@ def accessor(doc,blob,index):
     return [struct.unpack_from('<'+fmt*size,blob,offset+i*stride) for i in range(a['count'])]
 
 
-def verify():
-    assert OUT.stat().st_size<=5_000_000,('file size',OUT.stat().st_size)
-    d,blob=read_glb(); assert not d.get('extensionsUsed'),d.get('extensionsUsed')
+def compact_candidate(path):
+    if path.stat().st_size<=6_500_000: return
+    d,blob=read_glb(path)
+    index=d['materials'][0]['pbrMetallicRoughness']['baseColorTexture']['index']
+    source=d['textures'][index]['source']; im=d['images'][source]; view=d['bufferViews'][im['bufferView']]
+    start=view.get('byteOffset',0); length=view['byteLength']; end=start+(length+3)//4*4
+    target=TEMP/'compact-base.jpg'; target.write_bytes(blob[start:start+length])
+    image=bpy.data.images.load(str(target),check_existing=False); image.file_format='JPEG'; image.filepath_raw=str(target); image.save(quality=65)
+    replacement=target.read_bytes(); bpy.data.images.remove(image)
+    assert len(replacement)<length,('atlas compression did not shrink',length,len(replacement))
+    padded=replacement+b'\0'*((-len(replacement))%4); delta=len(padded)-(end-start)
+    blob=blob[:start]+padded+blob[end:]; view['byteLength']=len(replacement)
+    for other in d['bufferViews']:
+        if other.get('byteOffset',0)>start: other['byteOffset']+=delta
+    d['buffers'][0]['byteLength']=len(blob)
+    header=json.dumps(d,separators=(',',':')).encode(); header+=b' '*((-len(header))%4)
+    raw=struct.pack('<III',0x46546c67,2,28+len(header)+len(blob))+struct.pack('<II',len(header),0x4e4f534a)+header+struct.pack('<II',len(blob),0x004e4942)+blob
+    path.write_bytes(raw)
+
+
+def verify(path=OUT):
+    assert path.stat().st_size<=6_500_000,('file size',path.stat().st_size)
+    d,blob=read_glb(path); assert not d.get('extensionsUsed'),d.get('extensionsUsed')
     assert len(d['nodes'])==10 and len(d['meshes'])==10
+    assert not d.get('cameras') and not d.get('animations') and not d.get('skins')
     assert set(n['name'] for n in d['nodes'])==set(SPEC)
     assert len(d['scenes'])==1 and set(d['scenes'][0]['nodes'])==set(range(10))
     assert len(d['materials'])==1
@@ -642,9 +852,16 @@ def verify():
         if name.startswith('car_'):
             assert lo[0]>=-1.08 and hi[0]<=1.08 and lo[2]>=-2.08 and hi[2]<=2.08
         uvs=accessor(d,blob,prim['attributes']['TEXCOORD_0'])
-        assert all(-.0001<=c<=1.0001 for uv in uvs for c in uv)
+        assert all(math.isfinite(c) and -.0001<=c<=1.0001 for uv in uvs for c in uv)
+        tangents=accessor(d,blob,prim['attributes']['TANGENT'])
+        assert all(all(math.isfinite(c) for c in t) and abs(sum(c*c for c in t[:3])-1)<.01 and abs(abs(t[3])-1)<.001 for t in tangents)
+        if name.startswith('car_'):
+            assert any(abs(v[1])<.003 and .65<abs(v[0])<.94 and 1.0<abs(v[2])<1.6 for v in pts),(name,'tyre contact')
+            for sign in [-1,1]:
+                assert any(sign*v[0]>.90 and .7<v[1]<.99 and abs(v[2])<.8 for v in pts),(name,'body collision coverage')
+                assert any(sign*v[0]>.79 and .94<v[1]<1.04 and abs(v[2])<1.1 for v in pts),(name,'cabin base coverage')
         report[name]={'tris':tris,'dimensions':[round(v,3) for v in dims]}
-    print('VERIFY PASS',OUT.stat().st_size,json.dumps(report),flush=True)
+    print('VERIFY PASS',path.stat().st_size,json.dumps(report),flush=True)
     (TEMP/'verification.json').write_text(json.dumps(report,indent=2))
 
 
@@ -654,7 +871,7 @@ def previews(round_number,clay=False):
         group=bpy.data.node_groups.get('glTF Material Output')
         if group: group.name='Bake AO output'
         bpy.ops.import_scene.gltf(filepath=str(OUT))
-    objects=[bpy.data.objects[name] for name in list(SPEC)[:3 if clay or round_number!=3 else 10]]
+    objects=[bpy.data.objects[name] for name in list(SPEC)[:10 if clay or round_number==3 else 3]]
     for o in bpy.context.scene.objects:
         if o.type=='MESH': o.hide_render=o not in objects
     scene=bpy.context.scene; device(); scene.cycles.samples=12 if clay else 24; scene.cycles.use_denoising=True
@@ -663,6 +880,14 @@ def previews(round_number,clay=False):
     scene.world.use_nodes=True
     background=scene.world.node_tree.nodes.get('Background')
     background.inputs['Color'].default_value=(.22,.25,.30,1); background.inputs['Strength'].default_value=.5
+    if round_number==4:
+        n=scene.world.node_tree.nodes; l=scene.world.node_tree.links
+        coord=n.new('ShaderNodeTexCoord'); wave=n.new('ShaderNodeTexWave'); wave.bands_direction='X'
+        wave.inputs['Scale'].default_value=5; l.new(coord.outputs['Normal'],wave.inputs['Vector'])
+        ramp=n.new('ShaderNodeValToRGB'); ramp.color_ramp.elements[0].position=.45; ramp.color_ramp.elements[1].position=.55
+        ramp.color_ramp.elements[0].color=(.035,.035,.035,1)
+        l.new(wave.outputs['Color'],ramp.inputs[0]); l.new(ramp.outputs[0],background.inputs['Color'])
+        background.inputs['Strength'].default_value=1.2
     scene.view_settings.view_transform='AgX'; scene.view_settings.look='AgX - Medium High Contrast'
     scene.view_settings.exposure=-.1
     if clay:
@@ -686,7 +911,9 @@ def previews(round_number,clay=False):
         dims=SPEC[o.name][1]; span=max(dims)
         front=-1 if o.name.startswith('car_') else 1
         views=[(span*1.08,span*.72,front*span*1.25),(-span*1.08,span*.65,-front*span*1.25),(span*1.8,dims[1]*.55,0),(0,1.65,front*(dims[2]/2+2))]
-        for j,pos in enumerate(views):
+        for j in [3,0,2]:
+            pos=views[j]
+            if o.name=='car_wreck' and j==2: pos=(-pos[0],pos[1],pos[2])
             camera.location=xyz(pos); target=xyz((0,dims[1]*.47,0))
             camera.rotation_euler=(target-camera.location).to_track_quat('-Z','Y').to_euler()
             camera.data.shift_x=0; camera.data.shift_y=0
@@ -714,19 +941,33 @@ def previews(round_number,clay=False):
             scene.render.filepath=str(folder/(o.name+'-'+str(j)+'.png'))
             bpy.ops.render.render(write_still=True); files.append((o.name,j,scene.render.filepath))
     # Contact sheets use Blender image pixels; no imaging packages are needed.
-    for group,names in [('cars',list(SPEC)[:3])]+([] if clay or round_number!=3 else [('props',list(SPEC)[3:])]):
-        w,h=1600,1000; sheet=bpy.data.images.new('sheet',w*2,h*len(names)*2,alpha=False)
+    for group,names in [('cars',list(SPEC)[:3])]+([] if round_number!=3 else [('props',list(SPEC)[3:])]):
+        w,h=1600,1000; sheet=bpy.data.images.new('sheet',w*3,h*len(names),alpha=False)
         import numpy as np  # Bundled with Blender, never installed by this script.
-        pixels=np.ones((h*len(names)*2,w*2,4),dtype=np.float32)
+        pixels=np.ones((h*len(names),w*3,4),dtype=np.float32)
         for name,j,path in files:
             if name not in names: continue
             im=bpy.data.images.load(path,check_existing=False); im.scale(w,h)
             arr=np.empty(w*h*4,dtype=np.float32); im.pixels.foreach_get(arr)
-            row=len(names)*2-1-(names.index(name)*2+j//2); col=j%2; pixels[row*h:(row+1)*h,col*w:(col+1)*w]=arr.reshape(h,w,4)
+            row=len(names)-1-names.index(name); col=[3,0,2].index(j); pixels[row*h:(row+1)*h,col*w:(col+1)*w]=arr.reshape(h,w,4)
             bpy.data.images.remove(im)
         sheet.pixels.foreach_set(pixels.ravel()); sheet.file_format='PNG'
         sheet.filepath_raw=str(TEMP/(('clay-' if clay else 'final-')+group+'.png')); sheet.save()
         sheet.filepath_raw=str(folder/('contact-'+group+'.png')); sheet.save()
+
+
+def repair_tangents(path):
+    # Sliver UV triangles export a zero tangent; any unit vector across the normal shades correctly.
+    raw=bytearray(path.read_bytes()); d,_=read_glb(path); start=28+struct.unpack_from('<I',raw,12)[0]
+    for m in d['meshes']:
+        at=m['primitives'][0]['attributes']; n,t=[d['accessors'][at[k]] for k in ('NORMAL','TANGENT')]
+        base=[start+d['bufferViews'][a['bufferView']].get('byteOffset',0)+a.get('byteOffset',0) for a in (n,t)]
+        for i in range(t['count']):
+            v=struct.unpack_from('<4f',raw,base[1]+i*16)
+            if abs(sum(c*c for c in v[:3])-1)<.01: continue
+            normal=Vector(struct.unpack_from('<3f',raw,base[0]+i*12))
+            struct.pack_into('<4f',raw,base[1]+i*16,*normal.orthogonal().normalized(),1)
+    path.write_bytes(raw)
 
 
 def main():
@@ -742,16 +983,40 @@ def main():
         bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
         objects=[]
         builders={'lamp':lamp,'barrier':barrier,'crate':crate,'bin':bin_prop,'bench':bench,'hydrant':hydrant,'busstop':busstop}
-        for name in list(SPEC)[:3 if args.clay_only else 10]:
+        for name in list(SPEC):
             builders[name]() if name in builders else car(name)
+            if not args.clay_only:
+                raw=[]
+                for part in PARTS:
+                    copy=part.copy(); copy.data=part.data.copy(); bpy.context.collection.objects.link(copy); raw.append(copy)
+                select(raw); bpy.ops.object.join(); detail=bpy.context.object; detail.location.x+=len(objects)*12
+                DETAILS.append(detail); detail.hide_render=True
+                sources=[]
+                for part in PARTS:
+                    source=part.copy(); source.data=part.data.copy(); bpy.context.collection.objects.link(source)
+                    if part.get('bake_subdivision'):
+                        mod=source.modifiers.new('High panel curvature','SUBSURF'); mod.levels=2
+                    elif name.startswith('car_'):
+                        mod=source.modifiers.new('High edge radii','BEVEL'); mod.width=.002; mod.segments=3
+                    sources.append(source)
+                select(sources); bpy.ops.object.convert(target='MESH'); bpy.ops.object.join()
+                source=bpy.context.object; source.name='bake_source_'+name; source.location.x+=len(objects)*12
+                SOURCES.append(source); source.hide_render=True
+                for part in list(PARTS):
+                    if part.get('bake_only'):
+                        PARTS.remove(part); bpy.data.objects.remove(part,do_unlink=True)
             objects.append(join_prop(name))
         if args.clay_only: previews(args.round,clay=True); return
         objects=bake(objects); select(objects)
-        bpy.ops.export_scene.gltf(filepath=str(OUT),export_format='GLB',use_selection=True,
+        candidate=TEMP/'candidate.glb'
+        bpy.ops.export_scene.gltf(filepath=str(candidate),export_format='GLB',use_selection=True,
             export_yup=True,export_apply=True,export_animations=False,export_cameras=False,
             export_lights=False,export_extras=False,export_tangents=True,export_image_format='AUTO',
             export_jpeg_quality=85,export_draco_mesh_compression_enable=False)
-        verify()
+        compact_candidate(candidate)
+        repair_tangents(candidate)
+        verify(candidate)
+        candidate.replace(OUT)
     previews(args.round)
 
 
