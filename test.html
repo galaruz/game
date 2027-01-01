@@ -28,6 +28,12 @@ async function run() {
   const side = new V(4, 0, 0), above = new V(0, 4, 0), front = new V(0, 0, 4), back = new V(0, 0, -4);
 
   check('modeller yüklendi', [g.modelAssets.guns, g.modelAssets.enemies, g.modelAssets.props], ['ready', 'ready', 'ready']);
+  // Duvara çapraz yürüyen oyuncu takılmadan kaymalı, duvarın içine girmemeli.
+  const slide = (x, z, dx, dz) => { g.restart(); g.player.position.set(x, 0, z); g.scene.updateMatrixWorld(); for (let i = 0; i < 40; i++) g.move(dx, dz); return g.player.position; };
+  const wallSlide = slide(-34.9, -30, 0.04, 0.03);
+  check('duvar boyunca kayıyor', [wallSlide.z > -28.9, wallSlide.x < -34.79], [true, true]);
+  const corner = slide(3.4, -3, -0.01, -0.05); // arabanın köşesi
+  check('köşeye takılmıyor', corner.z < -4, true);
   // Bütün bosslar farklı yerlerden doğabilmeli; doğamazsa dalga kilitlenir.
   for (const kind of ['DEV ROBOT', 'ANA GEMİ', 'ÇELİK YILAN', 'ÖRÜMCEK TANK']) {
     const spawned = [[0, 0], [-14, -11], [36, 36], [0, -37]].map(([x, z]) => { g.restart(); g.player.position.set(x, 0, z); step(1); return !!g.spawnBoss(kind); });

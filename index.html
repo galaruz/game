@@ -689,11 +689,13 @@ function segmentBox(a,b,box,padding=0){let lo=0,hi=1;
 }
 function coverHit(a,b,padding=0){let t=Infinity;for(let i=0;i<covers.length;i++)t=Math.min(t,segmentBox(a,b,covers[i],padding));return t;}
 let crouched=false;
+const cityLimit = 39.7;
 const body = {feet: 0, vy: 0, onGround: true};
+let stepEase = 0; // kaldırıma çıkarken göz yumuşakça yükselir
 let fallPeak = 0;
 function setCrouch(value) {
   crouched = !!value;
-  player.position.y = body.feet + (crouched ? -0.6 : 0);
+  player.position.y = body.feet - stepEase + (crouched ? -0.6 : 0);
   return crouched;
 }
 function jump() {
@@ -730,6 +732,7 @@ function updateVertical(dt) {
         weapons[i].gamepad?.hapticActuators?.[0]?.pulse?.(0.3, 45);
       }
     }
+    if (body.onGround && ground > body.feet) stepEase = Math.min(0.45, stepEase + ground - body.feet);
     body.feet = ground;
     body.vy = 0;
     body.onGround = true;
@@ -738,32 +741,42 @@ function updateVertical(dt) {
     body.feet = nextFeet;
     body.onGround = false;
   }
-  player.position.y = body.feet + (crouched ? -0.6 : 0);
+  stepEase = stepEase < 0.002 ? 0 : stepEase * Math.exp(-dt * 14);
+  player.position.y = body.feet - stepEase + (crouched ? -0.6 : 0);
 }
 function readHead(){player.updateWorldMatrix(true,false);camera.updateWorldMatrix(true,false);if(renderer.xr.isPresenting)renderer.xr.updateCamera(camera);const view=renderer.xr.isPresenting?renderer.xr.getCamera():camera;view.getWorldPosition(head);view.getWorldQuaternion(headQ);}
-const moveA=new THREE.Vector3(),moveB=new THREE.Vector3(),headOffset=new THREE.Vector3();
-function move(x,z){if(!Number.isFinite(x)||!Number.isFinite(z))return false;readHead();headOffset.subVectors(head,player.position);moveA.set(head.x,0,head.z);moveB.copy(moveA);
-  moveB.x=Math.max(-39.7,Math.min(39.7,moveA.x+x));let blocked=false;
-  for (let i = 0; i < covers.length; i++) {
-    const b = covers[i];
-    if (b.max.y <= body.feet + 0.45 + 1e-6 || b.min.y >= body.feet + 1.9) continue; // basamak altı ya da kafa üstü (tavan, kapı kirişi)
-    if (moveA.z > b.min.z - 0.3 && moveA.z < b.max.z + 0.3 &&
-        Math.max(moveA.x, moveB.x) > b.min.x - 0.3 && Math.min(moveA.x, moveB.x) < b.max.x + 0.3) {
-      blocked = true;
-      break;
+const headOffset=new THREE.Vector3(),moveAt=new THREE.Vector2();
+// Oyuncu 0,3 m yarıçaplı daire: engele değince dışarı itilir, yüzey ve köşe boyunca kayar.
+function pushOut(at) {
+  for (let pass = 0; pass < 3; pass++) {
+    let touched = false;
+    for (let i = 0; i < covers.length; i++) {
+      const b = covers[i];
+      if (b.max.y <= body.feet + 0.45 + 1e-6 || b.min.y >= body.feet + 1.9) continue; // basamak altı ya da kafa üstü (tavan, kapı kirişi)
+      const nx = Math.max(b.min.x, Math.min(b.max.x, at.x)), nz = Math.max(b.min.z, Math.min(b.max.z, at.y));
+      const dx = at.x - nx, dz = at.y - nz, distance = Math.hypot(dx, dz);
+      if (distance >= 0.2999) continue;
+      touched = true;
+      if (distance > 1e-6) { at.x = nx + dx / distance * 0.3; at.y = nz + dz / distance * 0.3; continue; }
+      const left = at.x - b.min.x, right = b.max.x - at.x, back = at.y - b.min.z, front = b.max.z - at.y, least = Math.min(left, right, back, front);
+      if (least === left) at.x = b.min.x - 0.3; else if (least === right) at.x = b.max.x + 0.3;
+      else if (least === back) at.y = b.min.z - 0.3; else at.y = b.max.z + 0.3;
     }
+    if (!touched) return true;
   }
-  if(blocked)moveB.x=moveA.x;const nextZ=Math.max(-39.7,Math.min(39.7,moveA.z+z));blocked=false;
-  for (let i = 0; i < covers.length; i++) {
-    const b = covers[i];
-    if (b.max.y <= body.feet + 0.45 + 1e-6 || b.min.y >= body.feet + 1.9) continue; // basamak altı ya da kafa üstü (tavan, kapı kirişi)
-    if (moveB.x > b.min.x - 0.3 && moveB.x < b.max.x + 0.3 &&
-        Math.max(moveA.z, nextZ) > b.min.z - 0.3 && Math.min(moveA.z, nextZ) < b.max.z + 0.3) {
-      blocked = true;
-      break;
-    }
+  return false;
+}
+function move(x,z){
+  if(!Number.isFinite(x)||!Number.isFinite(z))return false;
+  readHead();headOffset.subVectors(head,player.position);moveAt.set(head.x,head.z);
+  // İnce duvarın öbür yanına geçmemek için uzun hareket parçalara bölünür.
+  const steps=Math.max(1,Math.ceil(Math.hypot(x,z)/0.15));
+  for(let i=0;i<steps;i++){
+    const oldX=moveAt.x,oldZ=moveAt.y;
+    moveAt.x=Math.max(-cityLimit,Math.min(cityLimit,oldX+x/steps));moveAt.y=Math.max(-cityLimit,Math.min(cityLimit,oldZ+z/steps));
+    if(!pushOut(moveAt)){moveAt.set(oldX,oldZ);break;} // sığmayan dar aralık
   }
-  if(!blocked)moveB.z=nextZ;player.position.x=moveB.x-headOffset.x;player.position.z=moveB.z-headOffset.z;return true;
+  player.position.x=moveAt.x-headOffset.x;player.position.z=moveAt.y-headOffset.z;return true;
 }
 const turnOffset=new THREE.Vector3();
 function snapTurn(angle){readHead();turnOffset.subVectors(head,player.position);player.rotation.y+=angle;turnOffset.applyAxisAngle(worldUp,angle);player.position.x=head.x-turnOffset.x;player.position.z=head.z-turnOffset.z;}
@@ -1183,14 +1196,20 @@ function disposeModelSource(root, keepTextures = false) {
   for (const g of geometries) g.dispose(); for (const m of materials) m.dispose();
   if (!keepTextures) for (const t of textures) { t.dispose(); t.image?.close?.(); }
 }
+const warmTarget = new THREE.WebGLRenderTarget(1, 1, {type:THREE.HalfFloatType});
 async function warmModels(meshes) {
   const stage = new THREE.Group(); stage.add(...meshes);
   for (const mesh of meshes) {
     bindGrade(mesh);
     for (const t of Object.values(mesh.material)) if (t?.isTexture) renderer.initTexture(t);
   }
-  if (renderer.compileAsync && renderer.extensions.has('KHR_parallel_shader_compile')) await renderer.compileAsync(stage, camera, scene);
-  else renderer.compile(stage, camera, scene);
+  // Ekran/VR ile ara hedef (parlama, AO) ayrı gölgelendirici ister; ikisi de hazır olmazsa ilk görünüşte oyun donar.
+  const jobs = [], async = renderer.compileAsync && renderer.extensions.has('KHR_parallel_shader_compile');
+  for (const target of [null, warmTarget]) {
+    renderer.setRenderTarget(target);
+    jobs.push(async ? renderer.compileAsync(stage, camera, scene) : renderer.compile(stage, camera, scene));
+  }
+  renderer.setRenderTarget(null); await Promise.all(jobs);
 }
 function setModelPivots(mesh, pivots) {
   for (let i = 0; i < pivots.length; i++) {
@@ -1654,7 +1673,7 @@ function bossPath(points, radius, ground = false) {
   curve.arcLengthDivisions = 512; curve.updateArcLengths();
   const samples = curve.getSpacedPoints(512), tangents = [];
   for (let i = 0; i < samples.length - 1; i++) {
-    if (Math.abs(samples[i].x) > 38 || Math.abs(samples[i].z) > 38) return null;
+    if (Math.abs(samples[i].x) > cityLimit - 1.7 || Math.abs(samples[i].z) > cityLimit - 1.7) return null;
     if (ground ? robotBlocked(samples[i].x, samples[i].z, radius, 4) : coverHit(samples[i], samples[i + 1], radius) !== Infinity) return null;
     tangents.push(new THREE.Vector3().subVectors(samples[i + 1], samples[i]).normalize());
   }
@@ -1677,7 +1696,7 @@ function walkerPath() {
     const cz = head.z * near + (attempt ? Math.sin(angle) * (ring - (near ? 0 : 17.5)) : 0);
     const r = attempt === 0 ? 7 : 2.8, points = [];
     for (let i = 0; i < 8; i++) points.push(new THREE.Vector3(cx + Math.cos(i * Math.PI / 4) * r, 1.5, cz + Math.sin(i * Math.PI / 4) * r));
-    if (Math.abs(cx) + r > 38 || Math.abs(cz) + r > 38) continue;
+    if (Math.abs(cx) + r > cityLimit - 1.7 || Math.abs(cz) + r > cityLimit - 1.7) continue;
     const path = bossPath(points, 2.2, true); if (path) return path;
   }
   return null;
@@ -1846,8 +1865,8 @@ function detachRobot(d) {
 }
 function robotStep(d, dx, dz) {
   const radius = d.scale.x * 0.52, height = d.scale.x * 1.8;
-  const x = Math.max(-38, Math.min(38, d.position.x + dx));
-  const z = Math.max(-38, Math.min(38, d.position.z + dz));
+  const x = Math.max(1.7 - cityLimit, Math.min(cityLimit - 1.7, d.position.x + dx));
+  const z = Math.max(1.7 - cityLimit, Math.min(cityLimit - 1.7, d.position.z + dz));
   if (!robotBlocked(x, d.position.z, radius, height)) d.position.x = x;
   if (!robotBlocked(d.position.x, z, radius, height)) d.position.z = z;
 }
@@ -2366,7 +2385,7 @@ function restart() {
     directions[i].userData.life = 0; directions[i].visible = false;
   }
   headSampled = false; headVelocity.set(0, 0, 0);
-  body.feet = body.vy = fallPeak = 0;
+  body.feet = body.vy = fallPeak = stepEase = 0;
   body.onGround = true;
   jumpReady = true;
   blastTime=0;blastLight.intensity=0;player.position.set(0,0,0);player.rotation.set(0,0,0);setCrouch(false);
@@ -2550,7 +2569,7 @@ function update(dt) {
       d.position.x+=v.z*u.dir*def.speed*dt;d.position.z-=v.x*u.dir*def.speed*dt;
       if(coverHit(dronePrevious,d.position,0.65*def.size)!==Infinity){d.position.copy(dronePrevious);u.dir*=-1;}
     }
-    d.position.x=Math.max(-39,Math.min(39,d.position.x));d.position.z=Math.max(-39,Math.min(39,d.position.z));
+    d.position.x=Math.max(0.7-cityLimit,Math.min(cityLimit-0.7,d.position.x));d.position.z=Math.max(0.7-cityLimit,Math.min(cityLimit-0.7,d.position.z));
     if(u.type!==1)d.position.y=Math.max(2,Math.min(8,d.position.y));
     const yaw=Math.atan2(head.x-d.position.x,head.z-d.position.z),dx=(d.position.x-dronePrevious.x)/Math.max(dt,0.001),dz=(d.position.z-dronePrevious.z)/Math.max(dt,0.001);
     d.rotation.set(Math.max(-0.16,Math.min(0.16,(dx*Math.sin(yaw)+dz*Math.cos(yaw))*0.035)),yaw,Math.max(-0.16,Math.min(0.16,(-dx*Math.cos(yaw)+dz*Math.sin(yaw))*0.035)),'YXZ');
