@@ -29,6 +29,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createSound } from './sounds.js';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -730,6 +732,7 @@ function updateVertical(dt) {
   body.vy -= 9.8 * dt;
   if (ground > body.feet || (body.vy <= 0 && nextFeet <= ground)) {
     if (!body.onGround && fallPeak - ground > 0.5) {
+      sound.play(environment.wetness > 0.4 ? 'stepWet' : 'stepDry', {gain:0.6, rate:0.75});
       for (let i = 0; i < weapons.length; i++) {
         weapons[i].gamepad?.hapticActuators?.[0]?.pulse?.(0.3, 45);
       }
@@ -790,6 +793,7 @@ function updateMovement(dt) {
       const w = weapons[i], g = w.gamepad;
       if (!g) continue;
       if (w.handedness === 'left') {
+        if (g.buttons[3]?.pressed) startWrap();
         x = g.axes[2] || 0;
         z = g.axes[3] || 0;
       }
@@ -807,23 +811,10 @@ function updateMovement(dt) {
   const length=Math.hypot(x,z);if(length<0.18)return;const speed=Math.min(1,(length-0.18)/0.82)*2.5*dt/length;readHead();v.set(0,0,-1).applyQuaternion(headQ);const yaw=Math.atan2(-v.x,-v.z);move((x*Math.cos(yaw)+z*Math.sin(yaw))*speed,(-x*Math.sin(yaw)+z*Math.cos(yaw))*speed);
 }
 
-// ---------- ses (dosyasız, WebAudio) ----------
-let audio;
+// ---------- ses (tarifler sounds.js içinde) ----------
 const silent = new URLSearchParams(location.search).has('sessiz');
-function beep(freq, dur, type = 'square', vol = 0.15, slide = 0.3, delay = 0) {
-  if (silent) return;
-  audio ??= new AudioContext();
-  if (audio.state === 'suspended') audio.resume();
-  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + delay;
-  o.type = type;
-  o.frequency.setValueAtTime(freq, t);
-  o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
-  g.gain.setValueAtTime(vol, t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g).connect(audio.destination);
-  o.onended = () => { o.disconnect(); g.disconnect(); };
-  o.start(t); o.stop(t + dur);
-}
+const sound = createSound(silent);
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => sound.open());
 
 // ---------- silahlar ----------
 const weaponTypes = [
@@ -1404,6 +1395,8 @@ function applyEnemyAsset(d) {
   }
 }
 const aimOrigin = new THREE.Vector3(), aimDir = new THREE.Vector3(), aimQ = new THREE.Quaternion();
+// Yedek mermi iki elde ortaktır; tabanca hiç bitmez ki oyuncu silahsız kalmasın.
+const reserveStart = [Infinity, 120, 24, 160, 15, 6], ammoDrop = [0, 60, 12, 80, 5, 3], reserve = [...reserveStart];
 function drawAmmo(w) {
   const ctx = w.canvas.getContext('2d'), def = weaponTypes[w.index];
   w.label.position.set(w.index === 0 ? -0.017 : w.index === 4 ? -0.029 : -0.026, -0.009, w.index === 5 ? -0.025 : w.index === 0 ? -0.065 : -0.075);
@@ -1412,7 +1405,7 @@ function drawAmmo(w) {
   ctx.fillStyle = '#07121f'; ctx.fillRect(0, 0, 256, 96);
   ctx.textAlign = 'center'; ctx.fillStyle = '#ffffff'; ctx.font = 'bold 30px sans-serif'; ctx.fillText(def.name, 128, 34);
   ctx.fillStyle = w.reload > 0 ? '#ffcc44' : '#88ffbb';
-  ctx.fillText(w.reload > 0 ? 'DOLDURULUYOR' : `${w.ammo[w.index]} / ${def.mag}`, 128, 76); w.tex.needsUpdate = true;
+  ctx.fillText(w.reload > 0 ? 'DOLDURULUYOR' : `${w.ammo[w.index]} / ${w.index === 0 ? '∞' : reserve[w.index]}`, 128, 76); w.tex.needsUpdate = true;
 }
 function setWeapon(hand, index) {
   if (!Number.isInteger(hand) || !weapons[hand] || !Number.isInteger(index) || !weaponTypes[index]) return false;
@@ -1427,8 +1420,8 @@ function setWeapon(hand, index) {
 }
 function reload(hand) {
   const w = weapons[hand];
-  if (!w || state.over || w.reload > 0 || w.ammo[w.index] === weaponTypes[w.index].mag) return;
-  w.reload = 1.2; drawAmmo(w); beep(250, 0.12, 'triangle', 0.07, 1.5);
+  if (!w || state.over || w.reload > 0 || w.ammo[w.index] === weaponTypes[w.index].mag || reserve[w.index] <= 0) return;
+  w.reload = 1.2; drawAmmo(w); sound.play('reload'+w.index,{gain:0.5,vary:0.02});
 }
 function shootHand(hand) {
   const w = weapons[hand];
@@ -1541,7 +1534,7 @@ renderer.xr.addEventListener('sessionend', () => {
 
 // ---------- oyun durumu ----------
 const drones = [], robots = [], orbs = [], wrecks = [], pickups = [];
-const state = { score: 0, hp: 5, t: 0, spawn: 0, over: false, wave: 0, wavePause: 4, pending: 0, waveSpawned: 0 };
+const state = { score: 0, hp: 5, t: 0, spawn: 0, over: false, wave: 0, wavePause: 4, pending: 0, waveSpawned: 0, bandages: 1 };
 state.best = 0;
 state.newRecord = false;
 try {
@@ -1883,7 +1876,7 @@ function robotShot(d, rocket = false) {
     source:d.position.clone(), life:12, homing:rocket, damage:d.userData.damage * (rocket ? 1.5 : 1)};
   orbs.push(o); scene.add(o);
   emit(particles, robotMuzzle, 0xffdd66, 3, 1, 0.08, 0.7);
-  beep(rocket ? 140 : 300, 0.12, 'sine', 0.06, 2);
+  sound.play(rocket ? 'rocket' : 'robotShot', {at:robotMuzzle, gain:0.9});
 }
 function updateRobot(d, dt) {
   if (d.userData.type >= 8) { updateSpecialBoss(d, dt); return; }
@@ -1995,7 +1988,7 @@ function launchOrb(d) {
   const o = new THREE.Mesh(orbGeo, orbMat); o.position.copy(d.position);
   o.userData = { vel: new THREE.Vector3().subVectors(orbTarget, d.position).setLength(4), source: d.position.clone(), life: 8, damage:d.userData.damage };
   o.scale.set(0.65,0.65,1.8);o.lookAt(orbTarget);
-  orbs.push(o); scene.add(o); beep(300, 0.2, 'sine', 0.06, 2);
+  orbs.push(o); scene.add(o); sound.play('droneShot',{at:d.position,gain:0.8,rate:[1,1.4,0.65][d.userData.type]??0.5});
 }
 
 // ---------- efekt havuzları ----------
@@ -2158,7 +2151,7 @@ function explodeWreck(d) {
   creatureBlast(d.position, 3, 2);
   emit(particles, d.position, 0xffa43b, 24, 6, 0.8, 1.5);
   blastLight.position.copy(d.position); blastTime = 0.12;
-  beep(65, 0.25, 'sawtooth', 0.08);
+  sound.play('wreck', {at:d.position, gain:1.3, rate:1/Math.sqrt(d.scale.x), vary:0.1});
   remove(wrecks, d);
 }
 function updateWrecks(dt) {
@@ -2181,7 +2174,7 @@ function updateWrecks(dt) {
 function explode(g){readHead();explosionEffect(g.position);emit(particles,g.position,0xffa43b,36,9,0.85,2);blastLight.position.copy(g.position);blastTime=0.12;
   for(let i=drones.length-1;i>=0;i--){const d=drones[i],r=d.position.distanceTo(g.position);if(r<3)damageDrone(d,4*(1-r/3));}
   creatureBlast(g.position,3,4);
-  if(g.position.distanceToSquared(head)<4)hurt(g.position);beep(65,0.4,'sawtooth',0.18);remove(grenades,g);
+  if(g.position.distanceToSquared(head)<4)hurt(g.position);sound.play('grenade',{at:g.position,gain:1.8});remove(grenades,g);
 }
 function launchGrenade(origin,dir){if(grenades.length>=8)explode(grenades[0]);const g=new THREE.Mesh(grenadeGeo,grenadeMat);g.position.copy(origin);g.userData={vel:dir.clone().normalize().multiplyScalar(13),life:2};grenades.push(g);scene.add(g);}
 function updateGrenades(dt){blastTime=Math.max(0,blastTime-dt);blastLight.intensity=blastTime*260;
@@ -2259,33 +2252,128 @@ function updateFeedback(dt) {
     sprite.position.y += dt * 0.4; sprite.material.opacity = u.life / 0.65;
   }
 }
-const pickupMats = [0x33ff77, 0x3399ff].map(color => new THREE.MeshBasicMaterial({color}));
-const pickupSlots = [];
-for (let i = 0; i < 6; i++) {
-  const p = new THREE.Group(), health = new THREE.Group(), ammo = new THREE.Group();
-  part(health, boxGeo, pickupMats[0], 0, 0, 0, 0.12, 0.4, 0.12);
-  part(health, boxGeo, pickupMats[0], 0, 0, 0, 0.4, 0.12, 0.12);
-  part(ammo, boxGeo, pickupMats[1], 0, 0, 0, 0.32, 0.24, 0.22);
-  part(ammo, boxGeo, flashMat, 0, 0.13, 0, 0.22, 0.04, 0.14);
+const pickupSlots = [], lootMat = new THREE.MeshStandardMaterial({vertexColors:true, roughness:0.7, metalness:0.1, emissive:0x3c3c3c});
+const painted = (geometry, color, x = 0, y = 0, z = 0) => {
+  const g = geometry.index ? geometry.toNonIndexed() : geometry, c = new THREE.Color(color), a = new Float32Array(g.attributes.position.count * 3);
+  for (let i = 0; i < a.length; i += 3) c.toArray(a, i);
+  g.setAttribute('color', new THREE.BufferAttribute(a, 3)); return g.translate(x, y, z);
+};
+const gauze = (radius, length) => [painted(new THREE.CylinderGeometry(radius, radius, length, 20), 0xd9d2c0), painted(new THREE.CylinderGeometry(radius * 1.03, radius * 1.03, length * 0.34, 20), 0x3f9b62)];
+const rollGeo = mergeGeometries([...gauze(0.055, 0.11), painted(new THREE.CylinderGeometry(0.018, 0.018, 0.112, 12), 0x554d42)]);
+const bandageGeo = rollGeo.clone().scale(2, 2, 2);
+const ammoGeo = mergeGeometries([painted(new RoundedBoxGeometry(0.34, 0.2, 0.2, 2, 0.025), 0x59663f), painted(new RoundedBoxGeometry(0.35, 0.03, 0.21, 2, 0.012), 0x31382a, 0, 0.06, 0),
+  ...[-0.1, -0.05, 0, 0.05, 0.1].flatMap(x => [painted(new THREE.CylinderGeometry(0.019, 0.019, 0.09, 10), 0xc99a3b, x, 0.13, 0), painted(new THREE.ConeGeometry(0.019, 0.05, 10), 0xa8603a, x, 0.2, 0)])]);
+for (let i = 0; i < 10; i++) {
+  const p = new THREE.Group(), health = new THREE.Mesh(bandageGeo, lootMat), ammo = new THREE.Mesh(ammoGeo, lootMat); health.rotation.z = 0.5;
   p.add(health, ammo); p.visible = false;
   p.userData = {health, ammo, type: 0, life: 0, vy: 0, landed: false, ground: 0};
   scene.add(p); pickupSlots.push(p);
 }
-function dropPickup(d, guaranteed = false) {
-  const chance = Math.random(), healthChance = d.userData.type === 2 ? 0.6 : 0.15;
-  if (!guaranteed && chance >= healthChance + 0.15) return;
-  if (pickups.length >= 6) remove(pickups, pickups[0]);
+// type: 0 bandaj, 1 cephane; verilmezse düşmana göre şansla.
+function dropPickup(d, guaranteed = false, type) {
+  const chance = Math.random(), healthChance = d.userData.type === 2 ? 0.6 : 0.16;
+  if (!guaranteed && chance >= healthChance + 0.24) return;
+  if (pickups.length >= pickupSlots.length) remove(pickups, pickups[0]);
   let p;
   for (let i = 0; i < pickupSlots.length; i++) {
     if (!pickups.includes(pickupSlots[i])) { p = pickupSlots[i]; break; }
   }
   const u = p.userData;
-  u.type = chance < healthChance ? 0 : 1;
+  u.type = type ?? (chance < healthChance ? 0 : 1);
   u.health.visible = u.type === 0; u.ammo.visible = u.type === 1;
-  u.life = 20; u.vy = 0; u.landed = false;
-  p.position.copy(d.position); p.rotation.set(0, 0, 0); p.visible = true;
-  if (guaranteed) { p.position.x += (Math.random() - 0.5) * 3; p.position.z += (Math.random() - 0.5) * 3; }
+  u.life = 30; u.vy = 1.5; u.landed = false;
+  p.position.copy(d.position); p.position.y += 0.5; p.rotation.set(0, 0, 0); p.visible = true;
+  if (guaranteed && type === undefined) { p.position.x += (Math.random() - 0.5) * 3; p.position.z += (Math.random() - 0.5) * 3; }
   scene.add(p); pickups.push(p);
+}
+
+// ---------- erzak sandıkları: dükkân içlerinde, yaklaşınca açılır ----------
+const chests = shopBuildings.map(([x, , z]) => {
+  const facing = -Math.sign(z); return {x:x + 1.1, z:z + facing * 4.5 - facing * 3.9, yaw:facing > 0 ? 0 : Math.PI, open:0, used:false, userData:{}, position:new THREE.Vector3()};
+});
+const chestParts = [
+  mergeGeometries([painted(new RoundedBoxGeometry(0.78, 0.34, 0.46, 3, 0.04), 0x4d5a3d, 0, 0.17, 0), ...[-0.25, 0.25].flatMap(x => [painted(new RoundedBoxGeometry(0.07, 0.35, 0.48, 2, 0.01), 0x2f3629, x, 0.172, 0), painted(new RoundedBoxGeometry(0.06, 0.09, 0.04, 2, 0.01), 0xb0a684, x, 0.3, 0.235)]), painted(new THREE.TorusGeometry(0.07, 0.012, 8, 16), 0x23271f, 0, 0.2, 0.235)]),
+  // Kapak menteşesi arka alt kenarda (yerel başlangıç noktası).
+  mergeGeometries([painted(new RoundedBoxGeometry(0.8, 0.12, 0.48, 3, 0.045), 0x56643f, 0, 0.06, 0.24), ...[-0.25, 0.25].map(x => painted(new RoundedBoxGeometry(0.07, 0.13, 0.49, 2, 0.01), 0x2f3629, x, 0.062, 0.24)), painted(new RoundedBoxGeometry(0.16, 0.012, 0.05, 2, 0.004), 0x7fe0a0, 0, 0.122, 0.24), painted(new RoundedBoxGeometry(0.05, 0.012, 0.16, 2, 0.004), 0x7fe0a0, 0, 0.122, 0.24)]),
+].map(g => { const m = new THREE.InstancedMesh(g, lootMat, chests.length); m.frustumCulled = false; scene.add(m); return m; });
+const chestBase = new THREE.Matrix4(), chestLid = new THREE.Matrix4(), chestTurn = new THREE.Matrix4();
+function placeChest(i) {
+  const c = chests[i]; c.position.set(c.x, 0.3, c.z);
+  chestBase.makeRotationY(c.yaw).setPosition(c.position); chestParts[0].setMatrixAt(i, chestBase);
+  chestTurn.makeRotationX(-1.9 * c.open).setPosition(0, 0.34, -0.24); chestParts[1].setMatrixAt(i, chestLid.multiplyMatrices(chestBase, chestTurn));
+  for (const m of chestParts) m.instanceMatrix.needsUpdate = true;
+}
+function fillChests() { for (let i = 0; i < chests.length; i++) { chests[i].used = false; chests[i].open = 0; placeChest(i); } }
+fillChests();
+function updateChests(dt) {
+  for (let i = 0; i < chests.length; i++) {
+    const c = chests[i];
+    if (!c.used) { if (state.over || Math.hypot(head.x - c.x, head.z - c.z) > 1.6) continue; c.used = true; sound.play('chest', {at:c.position, gain:1}); }
+    if (c.open >= 1) continue;
+    c.open = Math.min(1, c.open + dt * 2.2); placeChest(i);
+    if (c.open === 1) for (const type of [0, 1]) {
+      dropPickup(c, true, type); const p = pickups[pickups.length - 1]; // kapağın önüne, yan yana
+      p.position.x += Math.cos(c.yaw) * (type - 0.5) * 0.6 + Math.sin(c.yaw) * 0.5; p.position.z += Math.cos(c.yaw) * 0.5;
+    }
+  }
+}
+
+// ---------- bandaj: sol kola gerçekten sarılır, bitince can verir ----------
+const wrapTime = 1.6, wrapTurns = 6, maxBandages = 3, wrap = {time:0, hand:0, rig:null, rings:[], roll:null, helper:null};
+// Silah ağının içinden tek eldiveni ve ön kolunu ayırır (first: el kemiğinin sırası), kolu +X eksenine yatırır.
+function cutGlove(first) {
+  const source = weapons[0].models[1].children.find(o => o.isSkinnedMesh), from = source.geometry, skin = from.attributes.skinIndex, index = from.index, keep = [];
+  const of = k => index ? index.getX(k) : k, count = index ? index.count : skin.count;
+  for (let k = 0; k < count; k += 3) { const b = skin.getX(of(k)); if (b >= first && b < first + 3) keep.push(of(k), of(k + 1), of(k + 2)); }
+  const g = new THREE.BufferGeometry();
+  for (const name of ['position', 'normal', 'uv', 'color']) { const a = from.attributes[name]; if (!a) continue; const out = new Float32Array(keep.length * a.itemSize); keep.forEach((k, n) => { for (let c = 0; c < a.itemSize; c++) out[n * a.itemSize + c] = a.getComponent(k, c); }); g.setAttribute(name, new THREE.BufferAttribute(out, a.itemSize)); }
+  const arm = [], palm = new THREE.Vector3(), point = k => new THREE.Vector3().fromBufferAttribute(from.attributes.position, k); let hands = 0;
+  for (const k of keep) if (skin.getX(k) === first + 2) arm.push(point(k)); else { palm.add(point(k)); hands++; }
+  palm.divideScalar(hands); arm.sort((a, b) => a.distanceToSquared(palm) - b.distanceToSquared(palm));
+  const slice = Math.ceil(arm.length * 0.15), mean = list => list.reduce((a, b) => a.add(b), new THREE.Vector3()).divideScalar(list.length);
+  const wrist = mean(arm.slice(0, slice).map(p => p.clone())), elbow = mean(arm.slice(-slice).map(p => p.clone())), length = wrist.distanceTo(elbow);
+  const turn = new THREE.Quaternion().setFromUnitVectors(elbow.clone().sub(wrist).normalize(), new THREE.Vector3(1, 0, 0));
+  g.translate(-wrist.x, -wrist.y, -wrist.z); g.applyQuaternion(turn);
+  for (const p of arm) p.sub(wrist).applyQuaternion(turn);
+  const radiusAt = x => { let y = 0; for (const p of arm) if (Math.abs(p.x - x) < 0.02) y = Math.max(y, Math.hypot(p.y, p.z)); return y || 0.04; };
+  return {mesh:new THREE.Mesh(g, source.material), length, radiusAt};
+}
+function buildWrap() {
+  const rig = new THREE.Group(), arm = cutGlove(6), helper = cutGlove(3), step = arm.length * 0.7 / wrapTurns;
+  const cloth = new THREE.MeshStandardMaterial({color:0xd8d0bd, roughness:1, emissive:0x3a372f, side:THREE.DoubleSide});
+  for (let i = 0; i < wrapTurns; i++) {
+    const x = arm.length * 0.16 + i * step, radius = arm.radiusAt(x) + 0.002 + i * 0.0004;
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(radius + 0.001, radius, step * 1.35, 32, 1, true).rotateZ(Math.PI / 2), cloth);
+    ring.position.x = x; ring.rotation.z = 0.1; ring.userData.radius = radius; wrap.rings.push(ring); rig.add(ring);
+  }
+  wrap.arm = arm.mesh; wrap.helper = helper.mesh; wrap.roll = new THREE.Mesh(rollGeo, lootMat); wrap.roll.scale.setScalar(0.5);
+  wrap.strip = new THREE.Mesh(new THREE.PlaneGeometry(step * 1.2, 1), cloth); wrap.step = step;
+  rig.add(wrap.arm, wrap.helper, wrap.roll, wrap.strip);
+  rig.traverse(o => { o.frustumCulled = false; }); wrap.rig = rig; rig.visible = false;
+}
+function startWrap() {
+  if (!wrap.rig || wrap.time > 0 || state.over || state.bandages < 1 || state.hp >= 5) return false;
+  const vr = renderer.xr.isPresenting, left = weapons.findIndex(w => w.handedness === 'left');
+  wrap.hand = vr && left >= 0 ? left : 0; wrap.time = wrapTime;
+  (vr ? controllers[wrap.hand] : camera).add(wrap.rig); wrap.rig.visible = true;
+  sound.play('bandage', {gain:0.6, vary:0}); updateWrap(0); return true;
+}
+function stopWrap() { wrap.time = 0; if (wrap.rig) { wrap.rig.visible = false; wrap.rig.removeFromParent(); } for (const w of weapons) w.gun.position.y = 0; }
+function updateWrap(dt) {
+  if (wrap.time <= 0) return;
+  wrap.time -= dt; const p = Math.min(1, 1 - wrap.time / wrapTime), vr = renderer.xr.isPresenting;
+  if (wrap.time <= 0) { stopWrap(); state.bandages--; state.hp = Math.min(5, state.hp + 2); horror.notice = 'Yara sarıldı'; horror.noticeUntil = state.t + 2; drawHud(); return; }
+  const rise = THREE.MathUtils.smoothstep(p, 0, 0.12) * (1 - THREE.MathUtils.smoothstep(p, 0.92, 1)), turn = THREE.MathUtils.clamp((p - 0.12) / 0.76, 0, 1) * wrapTurns;
+  if (vr) { wrap.rig.position.set(0, -0.01, 0.06); wrap.rig.rotation.set(0, -Math.PI / 2, 0); }
+  else { wrap.rig.position.set(-0.16, -0.36 + rise * 0.21, -0.44); wrap.rig.rotation.set(0.15, 0.12, -0.16); weapons[0].gun.position.y = -rise * 0.32; }
+  for (let i = 0; i < wrapTurns; i++) { const s = THREE.MathUtils.clamp(turn - i, 0, 1); wrap.rings[i].visible = s > 0.02; wrap.rings[i].geometry.setDrawRange(0, Math.ceil(32 * s) * 6); }
+  // Rulo, o an çizilen sargı kenarının ucunda döner.
+  const ring = wrap.rings[Math.min(wrapTurns - 1, Math.floor(turn))], a = turn * Math.PI * 2, r = ring.userData.radius + 0.05, x = ring.position.x + (turn % 1) * wrap.step;
+  const y = Math.sin(a), z = Math.cos(a), middle = ring.userData.radius + 0.025;
+  wrap.roll.position.set(x, y * r, z * r); wrap.roll.rotation.set(0, a, Math.PI / 2);
+  wrap.strip.position.set(x, y * middle, z * middle); wrap.strip.rotation.set(-a, 0, 0); wrap.strip.scale.y = 0.05;
+  wrap.arm.visible = wrap.helper.visible = !vr;
+  wrap.helper.position.set(x + 0.05, y * r - 0.03, z * r + 0.03); wrap.helper.rotation.set(0.2 * y, -0.7, -0.5);
 }
 function updatePickups(dt) {
   for (let i = pickups.length - 1; i >= 0; i--) {
@@ -2301,15 +2389,14 @@ function updatePickups(dt) {
     p.visible = u.life > 3 || Math.floor(u.life * 8) % 2 === 0;
     const dx = head.x - p.position.x, dz = head.z - p.position.z;
     if (!state.over && u.landed && dx * dx + dz * dz < 1 && Math.abs(body.feet - u.ground) < 0.45) {
-      if (u.type === 0) { state.hp = Math.min(5, state.hp + 1); drawHud(); }
-      else {
-        for (let hand = 0; hand < weapons.length; hand++) {
-          const w = weapons[hand];
-          for (let j = 0; j < weaponTypes.length; j++) w.ammo[j] = weaponTypes[j].mag;
-          w.reload = 0; drawAmmo(w);
-        }
+      if (u.type === 0) {
+        if (state.bandages >= maxBandages && state.hp >= 5) continue; // çanta dolu, yerde kalsın
+        state.bandages = Math.min(maxBandages, state.bandages + 1); sound.play('pickup', {gain:0.35}); startWrap(); drawHud();
+      } else {
+        for (let j = 1; j < reserve.length; j++) reserve[j] = Math.min(reserveStart[j] * 3, reserve[j] + ammoDrop[j]);
+        for (const w of weapons) drawAmmo(w); sound.play('ammoUp', {gain:0.5});
       }
-      beep(800, 0.12, 'sine', 0.08, 1.5); remove(pickups, p);
+      remove(pickups, p);
     }
   }
 }
@@ -2323,14 +2410,17 @@ function fire(origin, dir, gamepad, hand = 0, weapon) {
   if (weapon !== undefined && !setWeapon(hand, weapon)) return false;
   const w = weapons[hand], def = weaponTypes[w.index];
   if (w.cooldown > 0) return false;
-  if (w.ammo[w.index] === 0) { beep(90, 0.025, 'square', 0.06, 0.7); w.cooldown = 0.2; reload(hand); return false; }
+  if (w.ammo[w.index] === 0) { sound.play('empty',{gain:0.5}); w.cooldown = 0.2;
+    if (reserve[w.index] > 0) reload(hand); else { horror.notice = weaponTypes[w.index].name + ' mermisi bitti'; horror.noticeUntil = state.t + 2; setWeapon(hand, 0); drawHud(); }
+    return false; }
+  if (wrap.time > 0 && (hand === wrap.hand || !renderer.xr.isPresenting)) stopWrap(); // ateş sargıyı böler, bandaj harcanmaz
   if (w.reload > 0) return false;
   w.ammo[w.index]--; w.cooldown = def.cooldown + (w.held && weaponTypes[w.index].auto ? Math.min(0, w.cooldown) : 0);
   horror.fight=state.t;horror.tension=Math.max(0,horror.tension-0.12);
   for(const d of zombies){creatureTo.subVectors(d.position,origin);const along=Math.max(0,creatureTo.dot(dir));creatureTo.addScaledVector(dir,-along);if(creatureTo.lengthSq()<9)d.userData.rage=5;}
   w.recoil = 0.12; w.flashTime = 0.045; w.cycle = 0.001; w.roll = (Math.random() - 0.5) * 0.07;
   w.flash.position.z = def.muzzle; w.light.position.z = def.muzzle; w.flash.visible = true; w.light.intensity = 2;
-  beep(w.index === 2 ? 160 : 900, w.index === 2 ? 0.16 : 0.06, 'square', 0.12);
+  sound.play('gun' + w.index, {gain:[0.6,0.6,0.85,0.45,0.95,0.7][w.index], vary:0.035});
   gamepad?.hapticActuators?.[0]?.pulse?.(w.index === 4 ? 1 : w.index === 2 ? 0.9 : 0.5, 60);
   w.gun.updateWorldMatrix(true, false); w.gun.getWorldQuaternion(shellQ);
   shellPos.set(0.035, 0, -0.07).applyMatrix4(w.gun.matrixWorld); emit(shells, shellPos, 0xddaa44, 1, 2, 2, 1, shellQ);
@@ -2355,19 +2445,19 @@ function fire(origin, dir, gamepad, hand = 0, weapon) {
         if(earlier===o&&hits[k].instanceId===hit.instanceId){duplicate=true;break;}
       }if(duplicate)continue;
       shotEnd.copy(hit.point);emit(particles,hit.point,0xffcc66,3,3,0.25,0.35);
-      if(solids.includes(o)){surfaceImpact(hit);break;}if(orbs.includes(o)){remove(orbs,o);addScore(5);break;}
+      if(solids.includes(o)){surfaceImpact(hit);if(i<2)sound.play('hitStone',{at:hit.point,gain:0.7,vary:0.15});break;}if(orbs.includes(o)){remove(orbs,o);addScore(5);break;}
       if(o.userData.active){damageCreature(o,def.damage,hit.critical);if(++pierced>=(def.pierce||1))break;shotEnd.copy(origin).addScaledVector(shotDir,80);}
       if(drones.includes(o)){
         const critical = hit.object === o.userData.eye;
         if (critical) showCritical(hit.point);
-        beep(critical ? 1600 : 800, 0.06, 'sine', 0.07, 0.8);
+        sound.play('hitMetal', {at:hit.point, gain:0.9, vary:0.15}); if (critical) sound.play('critical', {gain:0.25});
         damageDrone(o,def.damage * (critical ? 2 : 1));
         if(++pierced>=(def.pierce||1))break;shotEnd.copy(origin).addScaledVector(shotDir,80);
       }
     }shellPos.set(0, 0, def.muzzle).applyMatrix4(w.gun.matrixWorld); trace(shellPos,shotEnd,w.index===4?0.16:0.045);
   }
   drawAmmo(w);
-  if (w.ammo[w.index] === 0) { beep(90, 0.025, 'square', 0.04); reload(hand); }
+  if (w.ammo[w.index] === 0) { reload(hand); }
   return true;
 }
 function addScore(n) {
@@ -2383,7 +2473,7 @@ function hurt(source, damage = 1) {
   if (state.over) return;
   horror.fight=state.t;horror.tension=Math.max(0,horror.tension-0.1);
   if (source) showDirection(source);
-  state.hp = Math.max(0, state.hp - damage); hurtFlash.material.opacity = 0.3; beep(120, 0.4, 'sawtooth', 0.2, 0.5);
+  state.hp = Math.max(0, state.hp - damage); hurtFlash.material.opacity = 0.3; sound.play(state.hp <= 0 ? 'death' : 'hurt' + (Math.random() * 2 | 0), {gain:damage < 1 ? 0.45 : 0.65, vary:0.08});
   if (state.hp <= 0) { state.over = true; for (const w of weapons) w.held = false; }
   drawHud();
 }
@@ -2391,7 +2481,7 @@ function restart() {
   setEnvironment(0);
   for(const list of creatureLists)while(list.length)releaseCreature(list[list.length-1]);
   if(horror.flash)hemisphere.intensity=horror.flashBase;
-  Object.assign(horror,{tension:0,fight:0,lastScare:-45,lastSoft:-15,lastBeat:0,lastDrone:0,nextContext:0,context:'',lastDoor:-1,lastAlley:0,flash:0,notice:'',noticeUntil:0});horror.lastView.set(0,0,-1);
+  Object.assign(horror,{tension:0,fight:0,lastScare:-45,lastSoft:-15,lastBeat:0,nextContext:0,context:'',lastDoor:-1,lastAlley:0,flash:0,notice:'',noticeUntil:0});horror.lastView.set(0,0,-1);
   navRead=navWrite=navNext=0;huntField.fill(-1);
   while (drones.length) remove(drones, drones[drones.length - 1]);
   while (orbs.length) remove(orbs, orbs[orbs.length - 1]);
@@ -2412,7 +2502,9 @@ function restart() {
     updatePool(pool, 0.01);
   }
   tracerPositions.fill(0); tracerLife.fill(0); tracerGeo.attributes.position.needsUpdate = true;
-  Object.assign(state, { score: 0, hp: 5, t: 0, spawn: 0, over: false, wave: 0, wavePause: 0, pending: 0, waveSpawned: 0, newRecord: false, horde:false });
+  Object.assign(state, { score: 0, hp: 5, t: 0, spawn: 0, over: false, wave: 0, wavePause: 0, pending: 0, waveSpawned: 0, newRecord: false, horde:false, bandages:1 });
+  for (let i = 0; i < reserve.length; i++) reserve[i] = reserveStart[i];
+  stopWrap(); fillChests();
   wavePlan.length = bossPlan.length = 0; state.bossWarning = 0; state.bossTitle = '';
   for (const w of weapons) {
     for(let i=0;i<weaponTypes.length;i++)w.ammo[i]=weaponTypes[i].mag; w.reload = w.cooldown = w.recoil = w.flashTime = 0; w.held = false;
@@ -2426,6 +2518,7 @@ function startWave() {
   state.wave++; state.waveSpawned = 0; state.spawn = 0;
   wavePlan.length = bossPlan.length = 0;
   state.horde=state.wave>=4&&state.wave%4===0;
+  if(state.wave%2===1)fillChests(); // iki dalgada bir yeniden dolar
   const civilianCount=creatureCap(0);for(let i=civilians.length;i<civilianCount;i++)spawnCreature(0);
   let budget = waveBudget(state.wave), index = 0;
   while (budget >= 2) {
@@ -2444,6 +2537,7 @@ function startWave() {
     state.bossWarning = state.t + 5;
   }
   state.pending = wavePlan.length + bossPlan.length; drawHud();
+  sound.play('alarm', {gain:bossPlan.length ? 0.6 : 0.3, rate:bossPlan.length ? 0.8 : 1, vary:0});
 }
 function waveEnemy(wave, index) {
   const type = (index * 5 + wave) % 6;
@@ -2541,10 +2635,10 @@ function creatureAnimate(d,clip,speed,dt,visible){const u=d.userData;u.speed=spe
     b[0].rotation.z=Math.sin(phase*0.5)*0.025;b[1].rotation.x=u.kind>=2?-0.2:0.08;u.visual.rotation.x=clip==='fall'||clip==='die'?-Math.min(Math.PI/2,u.fall*4):clip==='cower'?0.55:0;
   }
 }
-function fallCivilian(d,infected=false){const u=d.userData;if(u.mode==='fall')return;u.mode='fall';u.fall=0;u.infected=infected;u.hp=0;}
-function damageCreature(d,damage,critical=false){const u=d.userData;if(!u.active||u.hp<=0||state.over)return 0;const amount=damage*(critical?2:1);u.hp-=amount;u.rage=5;horror.fight=state.t;
+function fallCivilian(d,infected=false){const u=d.userData;if(u.mode==='fall')return;sound.play(civilianVoice(d)?'screamA':'screamB',{at:d.position,gain:1.3,rate:0.9});u.mode='fall';u.fall=0;u.infected=infected;u.hp=0;}
+function damageCreature(d,damage,critical=false){const u=d.userData;if(!u.active||u.hp<=0||state.over)return 0;const amount=damage*(critical?2:1);u.hp-=amount;u.rage=5;horror.fight=state.t;sound.play('hitFlesh',{at:d.position,gain:1.2,vary:0.15});if(critical)sound.play('critical',{gain:0.25});
   if(u.kind===0){addScore(-30);fallCivilian(d);}
-  else if(u.hp<=0){u.mode='die';u.fall=0;addScore(u.kind===2?120:15);}if(critical)showCritical(d.position);return amount;
+  else if(u.hp<=0){u.mode='die';u.fall=0;dropPickup(d,u.kind===2);sound.play(u.kind===1?'zombieDie':'stalkerRage',{at:d.position,gain:1.2,rate:u.kind===1?voiceRate(d):0.7});addScore(u.kind===2?120:15);}if(critical)showCritical(d.position);return amount;
 }
 function creatureBlast(pos,radius,damage){for(const list of creatureLists)for(let i=list.length-1;i>=0;i--){const d=list[i],r=Math.hypot(d.position.x-pos.x,d.position.y+0.8-pos.y,d.position.z-pos.z);if(r<radius)damageCreature(d,damage*(1-r/radius));}}
 function sphereDistance(origin,dir,x,y,z,r){const dx=origin.x-x,dy=origin.y-y,dz=origin.z-z,b=dx*dir.x+dy*dir.y+dz*dir.z,c=dx*dx+dy*dy+dz*dz-r*r,h=b*b-c;if(h<0)return Infinity;return c<0?0:-b-Math.sqrt(h);}
@@ -2567,7 +2661,7 @@ function creatureRoute(d,field,threat){const p=d.position,n=navIndex(p.x,p.z);le
   }
   if(best>=0)creatureTo.set(best%navSize-39,0,((best/navSize)|0)-39);else creatureTo.set(head.x,0,head.z);return best;
 }
-const horror={enabled:true,tension:0,fight:0,lastScare:-45,lastSoft:-15,lastBeat:0,lastDrone:0,nextContext:0,context:'',lastDoor:-1,lastAlley:0,lastView:new THREE.Vector3(0,0,-1),flash:0,flashBase:0,notice:'',noticeUntil:0};
+const horror={enabled:true,tension:0,fight:0,lastScare:-45,lastSoft:-15,lastBeat:0,nextContext:0,context:'',lastDoor:-1,lastAlley:0,lastView:new THREE.Vector3(0,0,-1),flash:0,flashBase:0,notice:'',noticeUntil:0};
 try{horror.enabled=localStorage.getItem('istilaKorku')!=='0';}catch{}
 function setHorror(value){horror.enabled=!!value;try{localStorage.setItem('istilaKorku',value?'1':'0');}catch{}if(!value){while(lurkers.length)releaseCreature(lurkers[0]);horror.tension=0;if(horror.flash){hemisphere.intensity=horror.flashBase;horror.flash=0;}}horror.notice='Korku: '+(value?'açık':'kapalı');horror.noticeUntil=state.t+2;if(menuOpen)drawMenu();drawHud();return horror.enabled;}
 function scareContext(){let door=-1;for(let i=0;i<shopDoors.length;i++)if(Math.hypot(head.x-shopDoors[i].x,head.z-shopDoors[i].z)<1.8){door=i;break;}
@@ -2581,13 +2675,13 @@ function triggerJumpscare(context){if(!horror.enabled||!['shop','turn','alley'].
   for(let i=0;i<6;i++){const side=i%2?1:-1,forward=i<2?1.5:0.65,x=head.x+creatureView.x*forward+creatureView.z*side*(i<2?0.35:1.45),z=head.z+creatureView.z*forward-creatureView.x*side*(i<2?0.35:1.45);
     creatureFrom.set(x,1,z);if(creatureFrom.distanceToSquared(head)<1||robotBlocked(x,z,0.3,2.3)||coverHit(head,creatureFrom,0.2)!==Infinity)continue;
     const d=spawnCreature(3,x,z);if(!d)return null;d.userData.mode='leap';d.userData.charge=context==='shop'&&Math.random()<0.35?1:0;
-    horror.lastScare=state.t;horror.context=context;hurtFlash.material.opacity=Math.max(hurtFlash.material.opacity,0.24);beep(180,0.35,'sawtooth',0.09,0.12);return d;
+    horror.lastScare=state.t;horror.context=context;hurtFlash.material.opacity=Math.max(hurtFlash.material.opacity,0.24);sound.play('scare',{gain:0.75});return d;
   }return null;
 }
 function softScare(context){if(!horror.enabled||!context||state.t-horror.lastSoft<15)return;horror.lastSoft=state.t;
   const kind=(Math.random()*4)|0;if(kind===0){horror.flashBase=hemisphere.intensity;hemisphere.intensity*=0.55;horror.flash=0.6;}
-  else if(kind===1)beep(1300,1.1,'sine',0.025,0.18);
-  else if(kind===2){for(let i=0;i<3;i++)beep(85+i*9,0.14,'triangle',0.025,0.6,i*0.19);}
+  else if(kind===1)sound.play('whisper',{at:behind(1.2),gain:0.8});
+  else if(kind===2)sound.play('knock',{at:behind(4),gain:0.9});
   else if(!lurkers.length){const x=head.x+creatureView.z*9+creatureView.x*10,z=head.z-creatureView.x*9+creatureView.z*10,d=spawnCreature(3,x,z);if(d){d.userData.mode='shadow';d.userData.age=1;}}
 }
 function updateCreatures(dt){creatureView.set(0,0,-1).applyQuaternion(headQ);creatureView.y=0;creatureView.normalize();
@@ -2597,8 +2691,7 @@ function updateCreatures(dt){creatureView.set(0,0,-1).applyQuaternion(headQ);cre
   const quiet=state.t-horror.fight;horror.tension=THREE.MathUtils.clamp(horror.tension+dt*(quiet>10?0.015:-0.12),0,1);
   if(horror.flash>0){horror.flash-=dt;if(horror.flash<=0)hemisphere.intensity=horror.flashBase;}
   if(horror.enabled){if(state.t>=horror.nextContext){horror.nextContext=state.t+0.2;const context=scareContext();if(context){if(horror.tension>0.3)triggerJumpscare(context);softScare(context);}}
-    if(!silent&&horror.tension>0.25&&state.t-horror.lastDrone>4){horror.lastDrone=state.t;beep(42,3.5,'sine',horror.tension*0.025,0.92);}
-    if(!silent&&horror.tension>0.5&&state.t-horror.lastBeat>1.1-horror.tension*0.4){horror.lastBeat=state.t;beep(62,0.16,'sine',0.045,0.55);}
+    if(horror.tension>0.5&&state.t-horror.lastBeat>1.1-horror.tension*0.4){horror.lastBeat=state.t;sound.play('heart',{gain:0.2+horror.tension*0.35});}
   }
   for(const list of creatureLists)for(let i=list.length-1;i>=0;i--){const d=list[i],u=d.userData,p=d.position;u.age+=dt;u.rage=Math.max(0,u.rage-dt);u.cool=Math.max(0,u.cool-dt);
     const dx=p.x-head.x,dz=p.z-head.z,dist=Math.hypot(dx,dz),facing=(dx*creatureView.x+dz*creatureView.z)/Math.max(0.01,dist),visible=dist<38&&facing> -0.25;
@@ -2614,7 +2707,7 @@ function updateCreatures(dt){creatureView.set(0,0,-1).applyQuaternion(headQ);cre
       // Basamak dar ise kapının önündeki erişilebilir eşik de sığınaktır.
       let atDoor=false;for(const door of shopDoors)if(Math.hypot(p.x-door.x,p.z-door.z)<(atSource?3.5:1.3)){
         creatureFrom.set(p.x,1.2,p.z);creatureTo.set(door.x,1.2,door.z);if(coverHit(creatureFrom,creatureTo)===Infinity){atDoor=true;break;}}
-      if(atDoor||u.rescue>8){addScore(50);horror.notice='KURTARILDI';horror.noticeUntil=state.t+2;releaseCreature(d);continue;}
+      if(atDoor||u.rescue>8){addScore(50);sound.play('rescued',{gain:0.35});horror.notice='KURTARILDI';horror.noticeUntil=state.t+2;releaseCreature(d);continue;}
       if(nearest<196||u.mode==='panic'){u.mode='panic';creatureRoute(d,shelterField,threat);const x=creatureTo.x,z=creatureTo.z;speed=creatureMove(d,x,z,3.3,dt);clip='run';}
       else if(node>=0&&shelterField[node]===0){u.mode='panic';}else clip=nearest<400?'cower':'idle_scared';
     }else if(u.kind===3){clip=u.age<0.65&&u.mode!=='shadow'?'leap':'run';
@@ -2623,10 +2716,10 @@ function updateCreatures(dt){creatureView.set(0,0,-1).applyQuaternion(headQ);cre
     }else{let target=null,targetDist=dist;for(const c of civilians)if(c.userData.hp>0){const r=Math.hypot(p.x-c.position.x,p.z-c.position.z);if(r<targetDist){targetDist=r;target=c;}}
       const watched=u.kind===2&&dist<25&&facing>0.72;
       let seen=false;if(watched){creatureTo.set(p.x,1.5,p.z);seen=coverHit(head,creatureTo)===Infinity;}
-      if(seen&&u.charge<=0){u.watch+=dt;if(u.watch>1.4)u.charge=4;}
+      if(seen&&u.charge<=0){u.watch+=dt;if(u.watch>1.4){u.charge=4;sound.play('stalkerRage',{at:p,gain:1.6});}}
       else{u.watch=0;if(u.charge>0)u.charge-=dt;
         if(targetDist<0.95&&u.cool<=0){creatureFrom.set(p.x,0.9,p.z);creatureTo.copy(target?target.position:head);creatureTo.y=0.9;
-          if(coverHit(creatureFrom,creatureTo)===Infinity){if(target)fallCivilian(target,u.kind===1);else hurt(p,u.kind===2?1:0.5);u.cool=1.4;clip='attack';horror.fight=state.t;}
+          if(coverHit(creatureFrom,creatureTo)===Infinity){if(target)fallCivilian(target,u.kind===1);else hurt(p,u.kind===2?1:0.5);u.cool=1.4;clip='attack';sound.play('bite',{at:p,gain:1.2});horror.fight=state.t;}
         }else if(targetDist>0.75){const sprint=u.kind===2?u.charge>0:targetDist<4||u.rage>0;speed=sprint?(u.kind===2?5.5:2.6):u.kind===2?2.8:0.65;
           const goal=target?target.position:head;creatureFrom.set(p.x,0.8,p.z);creatureTo.set(goal.x,0.8,goal.z);
           if(coverHit(creatureFrom,creatureTo,0.3)!==Infinity){creatureRoute(d,huntField,null);}else creatureTo.copy(goal);
@@ -2647,6 +2740,57 @@ function updateCreatures(dt){creatureView.set(0,0,-1).applyQuaternion(headQ);cre
   }
 }
 
+// ---------- ses sahnesi: adımlar, motorlar, nefesler, hava ----------
+const civilianVoice = d => d.userData.name === 'civA'; // true: kadın
+const voiceRate = d => (d.userData.name === 'zombieB' ? 1.3 : 0.95) + (d.id % 5) * 0.04; // her zombinin kendi sesi
+const soundAt = new THREE.Vector3(), soundAhead = new THREE.Vector3(), soundUp = new THREE.Vector3(), walked = new WeakMap(), engines = [];
+const soundScene = {step:new THREE.Vector2(), walk:0, voice:0, roof:0, covered:false, siren:25, bolt:0, thunder:0};
+function behind(r) { return soundAt.set(head.x - creatureView.x * r + creatureView.z * r * 0.4, 1.6, head.z - creatureView.z * r - creatureView.x * r * 0.4); }
+// Gidilen yol bir adım boyunu geçince true.
+function stepped(d, length) {
+  let w = walked.get(d); if (!w) walked.set(d, w = {x:d.position.x, z:d.position.z, sum:0});
+  const r = Math.hypot(d.position.x - w.x, d.position.z - w.z); w.x = d.position.x; w.z = d.position.z;
+  if (r > 1) { w.sum = 0; return false; } // ışınlanma adım değildir
+  w.sum += r; if (w.sum < length) return false; w.sum = 0; return true;
+}
+function updateSound(dt) {
+  if (!sound.context) return;
+  const s = soundScene, wet = environment.wetness > 0.4;
+  sound.listener(head, soundAhead.set(0, 0, -1).applyQuaternion(headQ), soundUp.set(0, 1, 0).applyQuaternion(headQ));
+  if ((s.roof -= dt) <= 0) { s.roof = 0.3; s.covered = coverHit(head, soundAt.set(head.x, head.y + 7, head.z)) !== Infinity; }
+  sound.ambience({rain:atmosphere.rain.value * 0.3, wind:0.05 + environment.wind * 0.07, dread:horror.enabled ? horror.tension * 0.16 : 0}, s.covered);
+  // Şimşek görüntüsünden 1,6 saniye sonra gök gürler.
+  const bolt = environmentIndex === 5 ? Math.floor(visualTime.value / 12) : -1;
+  if (bolt !== s.bolt) { s.bolt = bolt; if (bolt >= 0) s.thunder = 1.6; }
+  if (s.thunder > 0 && (s.thunder -= dt) <= 0) sound.play('thunder', {gain:s.covered ? 0.35 : 0.7, vary:0.15});
+  if (!dt || state.over) { sound.engines([]); return; }
+  if ((s.siren -= dt) <= 0) { s.siren = 40 + Math.random() * 50; const a = Math.random() * 6.3; sound.play('siren', {at:soundAt.set(head.x + Math.sin(a) * 50, 8, head.z + Math.cos(a) * 50), gain:1.2}); }
+  const moved = Math.hypot(head.x - s.step.x, head.z - s.step.y); s.step.set(head.x, head.z);
+  if (moved < 1 && body.onGround && (s.walk += moved) > 1.25) { s.walk = 0; sound.play(wet && !s.covered ? 'stepWet' : 'stepDry', {gain:crouched ? 0.1 : 0.22, vary:0.12}); }
+  engines.length = 0;
+  for (const d of drones) {
+    const u = d.userData, r = d.position.distanceTo(head); if (r > 32) continue;
+    const name = u.type < 3 ? 'drone' + u.type : u.type === 7 ? 'ship' : u.type === 8 ? 'snake' : '';
+    if (name) engines.push({key:d, name, at:d.position, r, gain:u.type < 3 ? 0.5 : 1.1, rate:0.95 + (d.id % 7) * 0.016});
+    else if (stepped(d, u.type === 6 ? 1.9 : u.type === 9 ? 0.9 : 0.85)) sound.play(u.type === 6 || u.type === 9 ? 'mechStep' : 'robotStep', {at:d.position, gain:u.type === 6 ? 1.7 : 0.9, rate:[1, 0.78, 1.4, 1, 1, 1, 1.5][u.type - 3], vary:0.08});
+  }
+  engines.sort((a, b) => a.r - b.r).splice(5); sound.engines(engines);
+  // Aynı anda herkes bağırmaz: en az 0,45 sn arayla, yakındaki biri.
+  s.voice -= dt; let speaker = null, best = Infinity;
+  for (const list of creatureLists) for (const d of list) {
+    const u = d.userData, r = d.position.distanceTo(head); if (r > 26 || u.hp <= 0) continue;
+    if (stepped(d, [1.1, 0.6, 1.3, 0.35][u.kind]) && r < 14) sound.play(['stepDry', 'shuffle', 'stepDry', 'chitter'][u.kind], {at:d.position, gain:[0.5, 0.6, 0.25, 0.4][u.kind], vary:0.12});
+    if (u.kind < 3 && state.t > (u.speakAt ?? 0) && r < best) { best = r; speaker = d; }
+  }
+  if (speaker && s.voice <= 0) {
+    const u = speaker.userData, at = soundAt.copy(speaker.position).setY(1.5), angry = u.rage > 0 || best < 4.5;
+    if (u.kind === 0) { const a = civilianVoice(speaker); sound.play(u.speed > 0 ? (a ? 'screamA' : 'screamB') : a ? 'sobA' : 'sobB', {at, gain:u.speed > 0 ? 0.8 : 0.6, rate:0.94 + (speaker.id % 4) * 0.05}); }
+    else if (u.kind === 1) sound.play(angry ? 'zombieRage' : 'zombie' + (Math.random() * 3 | 0), {at, gain:angry ? 1.2 : 0.9, rate:voiceRate(speaker)});
+    else sound.play('clicks', {at, gain:1.1, rate:0.85});
+    u.speakAt = state.t + [5, angry ? 2.2 : 4, 5][u.kind] + Math.random() * 4; s.voice = 0.45;
+  }
+}
+
 // ---------- HUD ----------
 const hudCanvas = Object.assign(document.createElement('canvas'), { width: 512, height: 128 });
 const hctx = hudCanvas.getContext('2d'), hudTex = new THREE.CanvasTexture(hudCanvas);
@@ -2656,7 +2800,7 @@ hud.position.set(0,2.15,-2.5);hud.scale.setScalar(0.6);player.add(hud);
 function drawHud() {
   hctx.clearRect(0, 0, 768, 192); hctx.fillStyle = '#000a'; hctx.fillRect(0, 0, 768, 192);
   hctx.fillStyle = '#fff'; hctx.font = 'bold 32px sans-serif'; hctx.textAlign = 'center';
-  hctx.fillText(`${state.horde?'SÜRÜ':'İSTİLA'} ${Math.max(1, state.wave)}  Kalan ${state.pending + drones.length + zombies.length + stalkers.length}  Skor ${state.score}  Rekor ${state.best}  Can ${Math.ceil(state.hp)}`, 384, 42, 740);
+  hctx.fillText(`${state.horde?'SÜRÜ':'İSTİLA'} ${Math.max(1, state.wave)}  Kalan ${state.pending + drones.length + zombies.length + stalkers.length}  Skor ${state.score}  Rekor ${state.best}  Can ${Math.ceil(state.hp)}  Bandaj ${state.bandages ?? 0}`, 384, 42, 740);
   hctx.font = state.bossWarning > state.t ? 'bold 36px sans-serif' : '26px sans-serif'; hctx.fillStyle = '#ffcc44';
   hctx.fillText(state.over ? `${state.newRecord ? 'YENİ REKOR! ' : ''}OYUN BİTTİ - yeniden başlamak için ateş et` : state.wavePause > 0 ?
     'Yeni istila hazırlanıyor…' : state.bossWarning > state.t ? state.bossTitle : horror.noticeUntil>state.t?horror.notice:'Sivilleri kapılara götür! Kafa zayıf nokta. K: korku', 384, 88);
@@ -2682,7 +2826,10 @@ function updateWeapons(dt) {
     w.cooldown = Math.max(w.held && weaponTypes[w.index].auto ? -dt : 0, w.cooldown - dt);
     if (w.reload > 0) {
       w.reload = Math.max(0, w.reload - dt);
-      if (w.reload === 0) { w.ammo[w.index] = weaponTypes[w.index].mag; drawAmmo(w); }
+      if (w.reload === 0) {
+        const take = Math.min(weaponTypes[w.index].mag - w.ammo[w.index], reserve[w.index]);
+        w.ammo[w.index] += take; reserve[w.index] -= take; for (const each of weapons) drawAmmo(each);
+      }
     }
     w.recoil = Math.max(0, w.recoil - dt); w.flashTime = Math.max(0, w.flashTime - dt);
     const kick = weaponTypes[w.index].kick * (w.recoil / 0.12) ** 2;
@@ -2733,7 +2880,7 @@ function updateWeapons(dt) {
 function update(dt) {
   updateMovement(dt);
   updateVertical(dt);
-  readHead(); updateHeadVelocity(dt); updateGrenades(dt); updateWrecks(dt); updatePickups(dt);
+  readHead(); updateHeadVelocity(dt); updateGrenades(dt); updateWrecks(dt); updatePickups(dt); updateChests(dt); updateWrap(dt);
   updateFeedback(dt); rotorTime.value=state.t;
   updatePool(shells, dt); updatePool(particles, dt); updatePool(smoke, dt, -0.4); updateTracers(dt);
   updatePool(decals, dt, 0); updatePool(oil, dt); updatePool(debris, dt);
@@ -2971,6 +3118,7 @@ renderer.setAnimationLoop(() => {
   adaptQuality(rawDt);
   if (renderer.xr.isPresenting) pollMenuButton();
   if (menuOpen) updateMenu(); else update(dt);
+  updateSound(menuOpen ? 0 : dt);
   updateAim(dt);
   updateAtmosphere(dt); renderScopes();
   if(renderer.xr.isPresenting)renderer.render(scene, camera);else renderDesktop();
@@ -3007,11 +3155,12 @@ renderer.domElement.addEventListener('mousedown', e => {
   if (document.pointerLockElement !== renderer.domElement) { renderer.domElement.requestPointerLock(); return; }
   weapons[0].held = true; shootHand(0);
 });
-renderer.xr.addEventListener('sessionstart', () => document.exitPointerLock?.());
+renderer.xr.addEventListener('sessionstart', () => { document.exitPointerLock?.(); sound.open(); });
 addEventListener('mouseup', e => { if (e.button === 2) aiming = false; if (e.button === 0 && !renderer.xr.isPresenting) weapons[0].held = false; });
 addEventListener('blur', () => { cancelAim(); keys.clear(); for (const w of weapons) w.held = false; });
 addEventListener('keydown', e => {
   if (renderer.xr.isPresenting || e.repeat) return;
+  if(e.code==='KeyM'&&!e.repeat){horror.notice='Ses: '+(sound.toggle()?'açık':'kapalı');horror.noticeUntil=state.t+2;drawHud();return;}
   if(e.code==='KeyK'){setHorror(!horror.enabled);return;}
   if (e.code === 'KeyB') { setMenu(!menuOpen); return; }
   if (menuOpen) { if (e.code === 'Escape') setMenu(false); else if (/^Digit[1-6]$/.test(e.code)) menuPick(Number(e.code.slice(-1)) - 1, 0); return; }
@@ -3022,13 +3171,15 @@ addEventListener('keydown', e => {
   }
   if (/^Digit[1-6]$/.test(e.code)) setWeapon(0, Number(e.code.slice(-1)) - 1);
   if (e.code === 'KeyR') reload(0);
+  if (e.code === 'KeyF' && !e.repeat) startWrap();
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); resizePost(); });
 window.game = { renderDesktop, setQuality, setEnvironment, environment, updateAtmosphere, weaponTypes, updateAim, renderScopes, scopePasses, scopeCamera, desktopMount, renderer, scene, player, quality: () => quality, adaptQuality, covers, shopDoors, move, setCrouch, state, drones, orbs, fire, camera, weapons, setWeapon, reload, update, restart, setMenu, menuOpen: () => menuOpen, menuPick, spawnDrone, robots, spawnRobot, spawnBoss, waveBudget, jump, body, wrecks, pickups, startWave, damageDrone, bossPath, effects:{shells, particles, smoke, decals, oil, debris} }; // test/hata ayıklama için
-Object.assign(window.game,{civilians,zombies,stalkers,lurkers,creaturePool,spawnCreature,damageCreature,creatureHit,creatureBlast,updateCreatures,triggerJumpscare,setHorror,horror,readHead,silent,audioActive:()=>!!audio,navFree,navSize,shelterField,alienTitles});
-document.getElementById('info').prepend('UZAYLI İSTİLASI · Sivilleri kurtar, zombilerin başını hedefle · K: korku açık/kapalı · ');
-modelAssets.ready = Promise.all([loadGunAssets(), loadEnemyAssets(), loadPropAssets(), loadCreatureAssets()]);
+Object.assign(window.game,{civilians,zombies,stalkers,lurkers,creaturePool,spawnCreature,damageCreature,creatureHit,creatureBlast,updateCreatures,triggerJumpscare,setHorror,horror,readHead,silent,audioActive:()=>!!sound.context,sound,updateSound,chests,reserve,wrap,startWrap,stopWrap,updateWrap,updateChests,dropPickup,pickups,updatePickups,updateWeapons,reload,hurt,navFree,navSize,shelterField,alienTitles});
+document.getElementById('info').prepend('UZAYLI İSTİLASI · Sivilleri kurtar, zombilerin başını hedefle · K: korku açık/kapalı · M: ses açık/kapalı · F / sol çubuğa bas: bandaj sar · Dükkânlardaki sandıklarda bandaj ve cephane var · ');
+modelAssets.ready = Promise.all([loadGunAssets(), loadEnemyAssets(), loadPropAssets(), loadCreatureAssets()])
+  .then(async () => { buildWrap(); await warmModels([wrap.arm, wrap.rings[0], wrap.roll].map(m => new THREE.Mesh(m.geometry, m.material))); });
 window.game.modelAssets = modelAssets;
 </script>
 </body>

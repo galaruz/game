@@ -119,6 +119,21 @@ async function run() {
   const average=elapsed/600;lines.push(`ÖLÇÜM  600 tam nüfus update: ${average.toFixed(3)} ms; ek yaratık geçişi: ${(creatureElapsed/600).toFixed(3)} ms`);
   check('600 güncelleme ortalama <3 ms',average<3,true);
   check('sessiz yol AudioContext açmadı',g.audioActive(),false);
+  // can, cephane, sandık
+  g.restart();g.state.hp=2;check('bandaj başlar',g.startWrap(),true);for(let i=0;i<110;i++)g.updateWrap(1/60);
+  check('bandaj 2 can verir ve harcanır',[g.state.hp,g.state.bandages,g.startWrap()],[4,0,false]);
+  {const w=g.weapons[0];g.setWeapon(0,1);w.ammo[1]=0;g.reserve[1]=7;g.reload(0);for(let i=0;i<80;i++)g.updateWeapons(1/60);
+  check('şarjör yedekten dolar',[w.ammo[1],g.reserve[1]],[7,0]);w.ammo[1]=3;g.reload(0);check('yedek bitince doldurmaz',w.reload,0);g.setWeapon(0,0);}
+  {const c=g.chests[0];g.player.position.set(c.x-0.3,0.3,c.z+(c.yaw?-1:1)*1.2);g.readHead();const n=g.pickups.length;for(let i=0;i<60;i++)g.updateChests(1/60);
+  check('sandık bir bandaj bir cephane verir',[g.pickups.length-n,...g.pickups.slice(n).map(p=>p.userData.type)],[2,0,1]);
+  const before=g.reserve[1],hp=g.state.hp;let guard=0;while(g.pickups.length&&guard++<600){const p=g.pickups[0];g.player.position.set(p.position.x,0.3,p.position.z);g.readHead();g.updatePickups(1/60);}
+  check('ikisi de toplanır',[g.reserve[1]>before,g.state.bandages],[true,1]);g.stopWrap();}
+  // ses sahnesi: hoparlöre bağlı olmayan kayıt bağlamı
+  {const ctx=new OfflineAudioContext(2,48000,48000);g.restart();g.sound.open(ctx);
+  g.setEnvironment(3);for(let i=0;i<300;i++)g.updateAtmosphere(1/60);
+  for(let k=0;k<6;k++)g.sound.play('gun'+k);for(let i=0;i<120;i++){g.update(1/60);g.updateSound(1/60);}
+  const b=await ctx.startRendering(),d=b.getChannelData(0);let peak=0,bad=0;for(const v of d){if(!Number.isFinite(v))bad++;peak=Math.max(peak,Math.abs(v));}
+  check('ses sahnesi üretir, bozulmaz',[bad,peak>0.01,peak<=1],[0,true,true]);lines.push('ÖLÇÜM  ses tepe '+peak.toFixed(2));}
   g.restart();check('restart bütün listeleri temizler',[g.civilians.length,g.zombies.length,g.stalkers.length,g.lurkers.length,g.drones.length,g.orbs.length,g.robots.length,g.creaturePool.some(d=>d.userData.active)],[0,0,0,0,0,0,0,false]);
   if(savedHorror===null)localStorage.removeItem('istilaKorku');else localStorage.setItem('istilaKorku',savedHorror);
   if (savedBest === null) localStorage.removeItem('droneSavunmasiRekor'); else localStorage.setItem('droneSavunmasiRekor', savedBest);
